@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-DU AI Bot -- System Diagnostics Tool
+DU AI Bot V3 -- System Diagnostics Tool (Memory Architecture)
 
 A comprehensive system readiness checker that validates:
   - Python version
-  - Operating system compatibility
-  - All required and optional dependencies
-  - BYOND installation
-  - Game window detection
-  - GPU / CUDA availability
-  - API key configuration
-  - Template files existence
-  - Disk space availability
+  - Operating system compatibility (Windows required for memory access)
+  - Required dependencies (psutil, pywin32)
+  - BYOND / dreamseeker.exe process detection
+  - Memory access permissions
+  - Calibration file presence and validity
+  - Process architecture (x86 / x86_64)
+  - Memory regions availability
+  - Disk space and RAM
+
+This V3 version replaces all CV/OCR checks with memory-based diagnostics.
 
 Usage::
 
@@ -28,43 +30,52 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import importlib.util
+import json
 import os
 import platform
+import shutil
+import struct
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+# Ensure project root is importable
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-MIN_PYTHON_VERSION: tuple[int, int] = (3, 10)
+MIN_PYTHON_VERSION: Tuple[int, int] = (3, 10)
+
 REQUIRED_PACKAGES: List[Dict[str, Any]] = [
-    {"name": "bettercam", "import_name": "bettercam", "min_version": "0.1.0"},
-    {"name": "opencv-python", "import_name": "cv2", "min_version": "4.8.0"},
-    {"name": "paddleocr", "import_name": "paddleocr", "min_version": "2.7.0"},
-    {"name": "pydirectinput", "import_name": "pydirectinput", "min_version": "1.0.4"},
-    {"name": "pywin32", "import_name": "win32gui", "min_version": "306", "windows_only": True},
+    {"name": "psutil", "import_name": "psutil", "min_version": "5.9.0"},
+    {"name": "pywin32", "import_name": "win32api", "min_version": "306", "windows_only": True},
+]
+
+OPTIONAL_PACKAGES: List[Dict[str, Any]] = [
     {"name": "anthropic", "import_name": "anthropic", "min_version": "0.25.0"},
     {"name": "numpy", "import_name": "numpy", "min_version": "1.24.0"},
     {"name": "pyyaml", "import_name": "yaml", "min_version": "6.0"},
     {"name": "transitions", "import_name": "transitions", "min_version": "0.9.0"},
-    {"name": "psutil", "import_name": "psutil", "min_version": "5.9.0"},
 ]
-OPTIONAL_PACKAGES: List[Dict[str, Any]] = [
-    {"name": "openai", "import_name": "openai", "min_version": "1.0.0"},
-    {"name": "mss", "import_name": "mss", "min_version": "9.0.0"},
-    {"name": "ultralytics", "import_name": "ultralytics", "min_version": "8.0.0"},
-    {"name": "streamlit", "import_name": "streamlit", "min_version": "1.28.0"},
-]
-TEMPLATE_FILES: List[str] = [
-    "health_bar.png",
-    "energy_bar.png",
-    "chat_box.png",
-    "enemy_indicator.png",
-    "menu_button.png",
-    "player_avatar.png",
+
+CALIBRATION_FILE: str = "calibration.json"
+EXPECTED_CHAINS: List[str] = [
+    "health_current",
+    "health_max",
+    "ki_current",
+    "bp_value",
+    "tier",
+    "strength",
+    "durability",
+    "force",
+    "resistance",
+    "speed",
+    "pos_x",
+    "pos_y",
 ]
 
 # ---------------------------------------------------------------------------
@@ -88,25 +99,27 @@ class CheckResult:
     passed: bool
     message: str
     fix_hint: str = ""
-    critical: bool = True  # If True, blocks running the bot
+    critical: bool = True
 
 
 # ---------------------------------------------------------------------------
-# Diagnostic checks
+# Diagnostics
 # ---------------------------------------------------------------------------
 class Diagnostics:
-    """Runs all system diagnostic checks."""
+    """Runs all system diagnostic checks for the V3 memory architecture."""
 
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self.results: List[CheckResult] = []
         self._is_windows: bool = sys.platform.startswith("win")
+        self._scanner: Any = None
+        self._process_info: Dict[str, Any] = {}
 
     def _log(self, message: str) -> None:
         if self.verbose:
             print(f"  {INFO} {message}")
 
-    # -- Python version ------------------------------------------------
+    # -- Python version ----------------------------------------------------
     def check_python_version(self) -> CheckResult:
         """Check that Python meets the minimum version requirement."""
         version_info = sys.version_info
@@ -126,41 +139,52 @@ class Diagnostics:
             critical=True,
         )
 
-    # -- Operating system ----------------------------------------------
+    # -- Operating system --------------------------------------------------
     def check_operating_system(self) -> CheckResult:
-        """Check that the OS is supported."""
+        """Check that the OS supports process memory access."""
         system = platform.system()
         release = platform.release()
+        version = platform.version()
 
         if self._is_windows:
             return CheckResult(
                 name="Operating System",
                 passed=True,
-                message=f"Windows {release}",
+                message=f"Windows {release} (build {version})",
             )
-        elif sys.platform.startswith("linux"):
-            return CheckResult(
-                name="Operating System",
-                passed=True,
-                message=f"Linux ({platform.platform()}) -- limited functionality",
-                fix_hint="Windows recommended for full input automation support",
-                critical=False,
-            )
-        else:
-            return CheckResult(
-                name="Operating System",
-                passed=False,
-                message=f"{system} {release} -- unsupported",
-                fix_hint="Use Windows 10/11 for full functionality",
-                critical=False,
-            )
+        return CheckResult(
+            name="Operating System",
+            passed=False,
+            message=f"{system} {release} — memory tools require Windows",
+            fix_hint="Run on Windows 10/11 for process memory access",
+            critical=True,
+        )
 
-    # -- Dependencies --------------------------------------------------
+    # -- Architecture ------------------------------------------------------
+    def check_architecture(self) -> CheckResult:
+        """Check that we can detect system architecture."""
+        machine = platform.machine()
+        arch = platform.architecture()[0]
+
+        if machine in ("AMD64", "x86_64", "i386", "i686", "x86"):
+            return CheckResult(
+                name="Architecture",
+                passed=True,
+                message=f"{machine} ({arch})",
+            )
+        return CheckResult(
+            name="Architecture",
+            passed=False,
+            message=f"{machine} ({arch}) — may not be supported",
+            fix_hint="Use x86 or x86_64 architecture",
+            critical=False,
+        )
+
+    # -- Dependencies ------------------------------------------------------
     def _get_package_version(self, import_name: str) -> Optional[str]:
         """Try to get the version of an installed package."""
         try:
             mod = importlib.import_module(import_name)
-            # Try common version attributes
             for attr in ("__version__", "VERSION", "version"):
                 if hasattr(mod, attr):
                     ver = getattr(mod, attr)
@@ -168,10 +192,8 @@ class Diagnostics:
                         return ver
                     if isinstance(ver, tuple):
                         return ".".join(str(v) for v in ver)
-            # Try importlib.metadata
             try:
                 from importlib.metadata import version as get_ver
-                # Map import name to distribution name heuristics
                 dist_names = [import_name, import_name.replace("_", "-")]
                 for dist_name in dist_names:
                     try:
@@ -184,11 +206,10 @@ class Diagnostics:
             pass
         return None
 
-    def _parse_version(self, version_str: str) -> tuple[int, ...]:
+    def _parse_version(self, version_str: str) -> Tuple[int, ...]:
         """Parse a version string into a tuple of integers."""
         parts = []
         for part in version_str.split("."):
-            # Take only leading digits
             digits = ""
             for ch in part:
                 if ch.isdigit():
@@ -200,7 +221,7 @@ class Diagnostics:
         return tuple(parts) if parts else (0,)
 
     def check_required_dependencies(self) -> List[CheckResult]:
-        """Check that all required packages are installed and meet version requirements."""
+        """Check that all required packages are installed."""
         results: List[CheckResult] = []
 
         for pkg in REQUIRED_PACKAGES:
@@ -209,7 +230,6 @@ class Diagnostics:
             min_ver = pkg.get("min_version", "")
             windows_only = pkg.get("windows_only", False)
 
-            # Skip Windows-only packages on other platforms
             if windows_only and not self._is_windows:
                 results.append(
                     CheckResult(
@@ -235,7 +255,6 @@ class Diagnostics:
                 )
                 continue
 
-            # Check version if specified
             if min_ver:
                 installed_parsed = self._parse_version(installed_ver)
                 min_parsed = self._parse_version(min_ver)
@@ -291,313 +310,341 @@ class Diagnostics:
 
         return results
 
-    # -- BYOND installation --------------------------------------------
-    def check_byond_installation(self) -> List[CheckResult]:
-        """Check if BYOND is installed and dreamseeker.exe is present."""
-        results: List[CheckResult] = []
-
+    # -- BYOND / Process detection -----------------------------------------
+    def check_byond_process(self) -> CheckResult:
+        """Check if dreamseeker.exe is currently running."""
         if not self._is_windows:
+            return CheckResult(
+                name="BYOND Process",
+                passed=False,
+                message="Process detection requires Windows",
+                fix_hint="Run on Windows to detect the game process",
+                critical=True,
+            )
+
+        try:
+            import psutil
+            for proc in psutil.process_iter(["pid", "name"]):
+                if proc.info["name"].lower() == "dreamseeker.exe":
+                    self._process_info["pid"] = proc.info["pid"]
+                    return CheckResult(
+                        name="BYOND Process",
+                        passed=True,
+                        message=f"dreamseeker.exe running (PID={proc.info['pid']})",
+                    )
+            return CheckResult(
+                name="BYOND Process",
+                passed=False,
+                message="dreamseeker.exe NOT RUNNING",
+                fix_hint="Open BYOND and connect to a Dragon Universe server first",
+                critical=True,
+            )
+        except ImportError:
+            return CheckResult(
+                name="BYOND Process",
+                passed=False,
+                message="psutil not available for process detection",
+                fix_hint="pip install psutil>=5.9.0",
+                critical=True,
+            )
+
+    def check_memory_access(self) -> CheckResult:
+        """Check if we can open the process and read memory."""
+        if not self._is_windows:
+            return CheckResult(
+                name="Memory Access",
+                passed=False,
+                message="Memory access requires Windows",
+                fix_hint="Run on Windows with administrator privileges",
+                critical=True,
+            )
+
+        try:
+            from memory.process_scanner import ProcessScanner
+
+            scanner = ProcessScanner("dreamseeker.exe")
+            if not scanner.is_open:
+                return CheckResult(
+                    name="Memory Access",
+                    passed=False,
+                    message="Cannot open dreamseeker.exe for memory reading",
+                    fix_hint="Run as administrator; ensure dreamseeker.exe is running",
+                    critical=True,
+                )
+
+            # Try a test read
+            regions = scanner.regions
+            if not regions:
+                return CheckResult(
+                    name="Memory Access",
+                    passed=False,
+                    message="No readable memory regions found",
+                    fix_hint="The process may be protected — run as administrator",
+                    critical=True,
+                )
+
+            # Read from first region
+            data = scanner.read_memory(regions[0].base, 4)
+            if data is None or len(data) < 4:
+                return CheckResult(
+                    name="Memory Access",
+                    passed=False,
+                    message=f"Read from 0x{regions[0].base:08X} returned no data",
+                    fix_hint="Run as administrator to enable memory reading",
+                    critical=True,
+                )
+
+            scanner.close()
+            return CheckResult(
+                name="Memory Access",
+                passed=True,
+                message=f"Read OK — {len(regions)} readable regions",
+            )
+
+        except ImportError as exc:
+            return CheckResult(
+                name="Memory Access",
+                passed=False,
+                message=f"Cannot import memory module: {exc}",
+                fix_hint="Ensure the memory/ package is present in the project root",
+                critical=True,
+            )
+        except Exception as exc:
+            return CheckResult(
+                name="Memory Access",
+                passed=False,
+                message=f"Memory access error: {exc}",
+                fix_hint="Run as administrator; check Windows API access",
+                critical=True,
+            )
+
+    def check_memory_regions(self) -> CheckResult:
+        """Count readable memory regions in the target process."""
+        if not self._is_windows:
+            return CheckResult(
+                name="Memory Regions",
+                passed=False,
+                message="Requires Windows",
+                fix_hint="Run on Windows",
+                critical=False,
+            )
+
+        try:
+            from memory.process_scanner import ProcessScanner
+
+            scanner = ProcessScanner("dreamseeker.exe")
+            if not scanner.is_open:
+                return CheckResult(
+                    name="Memory Regions",
+                    passed=False,
+                    message="Cannot open process to count regions",
+                    fix_hint="Run as administrator",
+                    critical=False,
+                )
+
+            count = len(scanner.regions)
+            total_size = sum(r.size for r in scanner.regions)
+            scanner.close()
+
+            return CheckResult(
+                name="Memory Regions",
+                passed=True,
+                message=f"{count} readable regions ({total_size / (1024*1024):.1f} MB total)",
+            )
+
+        except Exception as exc:
+            return CheckResult(
+                name="Memory Regions",
+                passed=False,
+                message=f"Cannot enumerate regions: {exc}",
+                fix_hint="Run as administrator",
+                critical=False,
+            )
+
+    def check_process_architecture(self) -> CheckResult:
+        """Detect whether dreamseeker.exe is 32-bit or 64-bit."""
+        if not self._is_windows:
+            return CheckResult(
+                name="Process Architecture",
+                passed=False,
+                message="Requires Windows",
+                fix_hint="Run on Windows",
+                critical=False,
+            )
+
+        try:
+            from memory.process_scanner import ProcessScanner
+
+            scanner = ProcessScanner("dreamseeker.exe")
+            if not scanner.is_open:
+                return CheckResult(
+                    name="Process Architecture",
+                    passed=False,
+                    message="Cannot open process",
+                    fix_hint="Run dreamseeker.exe first",
+                    critical=False,
+                )
+
+            arch = scanner.arch
+            scanner.close()
+
+            return CheckResult(
+                name="Process Architecture",
+                passed=True,
+                message=f"dreamseeker.exe is {arch}",
+            )
+
+        except Exception as exc:
+            return CheckResult(
+                name="Process Architecture",
+                passed=False,
+                message=f"Cannot detect: {exc}",
+                fix_hint="Run as administrator",
+                critical=False,
+            )
+
+    # -- Calibration file --------------------------------------------------
+    def check_calibration(self) -> List[CheckResult]:
+        """Check if calibration.json exists and contains expected chains."""
+        results: List[CheckResult] = []
+        calib_path = Path(CALIBRATION_FILE)
+
+        if not calib_path.exists():
             results.append(
                 CheckResult(
-                    name="BYOND",
+                    name="Calibration File",
                     passed=False,
-                    message="BYOND check skipped (non-Windows platform)",
-                    fix_hint="Install BYOND on Windows",
-                    critical=False,
+                    message=f"{CALIBRATION_FILE} not found",
+                    fix_hint="Run: python tools/find_offsets.py to discover offsets",
+                    critical=True,
                 )
             )
             return results
 
-        # Common BYOND install paths
-        byond_paths = [
-            Path(r"C:\Program Files (x86)\BYOND"),
-            Path(r"C:\Program Files\BYOND"),
-            Path.home() / "BYOND",
-        ]
-
-        byond_found = False
-        byond_dir: Optional[Path] = None
-
-        for path in byond_paths:
-            self._log(f"Checking BYOND path: {path}")
-            if path.exists():
-                byond_found = True
-                byond_dir = path
-                break
-
-        if byond_found and byond_dir:
-            results.append(
-                CheckResult(
-                    name="BYOND Directory",
-                    passed=True,
-                    message=f"BYOND found: {byond_dir}",
-                )
+        results.append(
+            CheckResult(
+                name="Calibration File",
+                passed=True,
+                message=f"{CALIBRATION_FILE} found ({calib_path.stat().st_size:,} bytes)",
             )
-
-            # Check for dreamseeker.exe
-            dreamseeker = byond_dir / "bin" / "dreamseeker.exe"
-            if dreamseeker.exists():
-                results.append(
-                    CheckResult(
-                        name="dreamseeker.exe",
-                        passed=True,
-                        message=f"dreamseeker.exe present: {dreamseeker}",
-                    )
-                )
-            else:
-                results.append(
-                    CheckResult(
-                        name="dreamseeker.exe",
-                        passed=False,
-                        message="dreamseeker.exe not found in BYOND/bin/",
-                        fix_hint="Reinstall BYOND from byond.com",
-                        critical=True,
-                    )
-                )
-        else:
-            results.append(
-                CheckResult(
-                    name="BYOND Directory",
-                    passed=False,
-                    message="BYOND not found in standard locations",
-                    fix_hint="Download and install BYOND from https://www.byond.com/download/",
-                    critical=True,
-                )
-            )
-
-        return results
-
-    # -- Game window detection ----------------------------------------
-    def check_game_window(self) -> CheckResult:
-        """Check if the Dragon Universe game window is visible."""
-        if not self._is_windows:
-            return CheckResult(
-                name="Game Window",
-                passed=False,
-                message="Window detection requires Windows",
-                fix_hint="Run on Windows to detect the game window",
-                critical=False,
-            )
-
-        try:
-            import win32gui
-
-            found = False
-
-            def enum_callback(hwnd: int, extra: Any) -> None:
-                nonlocal found
-                if not win32gui.IsWindowVisible(hwnd):
-                    return
-                title = win32gui.GetWindowText(hwnd)
-                if "dragon universe" in title.lower() or "byond" in title.lower():
-                    found = True
-
-            win32gui.EnumWindows(enum_callback, None)
-
-            if found:
-                return CheckResult(
-                    name="Game Window",
-                    passed=True,
-                    message="Dragon Universe / BYOND window detected",
-                )
-            else:
-                return CheckResult(
-                    name="Game Window",
-                    passed=False,
-                    message="Dragon Universe window NOT DETECTED",
-                    fix_hint="Open BYOND and connect to a DU server first",
-                    critical=False,
-                )
-        except Exception as exc:
-            return CheckResult(
-                name="Game Window",
-                passed=False,
-                message=f"Cannot detect windows: {exc}",
-                fix_hint="Install pywin32: pip install pywin32>=306",
-                critical=False,
-            )
-
-    # -- GPU / CUDA ----------------------------------------------------
-    def check_gpu(self) -> List[CheckResult]:
-        """Check for GPU availability and CUDA support."""
-        results: List[CheckResult] = []
-
-        # Check for GPU info via various methods
-        gpu_name: Optional[str] = None
-        cuda_available = False
-
-        # Method 1: paddle
-        try:
-            import paddle
-            if paddle.is_compiled_with_cuda() and paddle.cuda.device_count() > 0:
-                cuda_available = True
-                gpu_name = f"Paddle CUDA (devices: {paddle.cuda.device_count()})"
-        except Exception:
-            pass
-
-        # Method 2: torch
-        if not cuda_available:
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    cuda_available = True
-                    gpu_name = torch.cuda.get_device_name(0)
-            except Exception:
-                pass
-
-        # Method 3: nvidia-smi
-        if not cuda_available and self._is_windows:
-            import shutil
-            if shutil.which("nvidia-smi"):
-                try:
-                    import subprocess
-                    output = subprocess.check_output(
-                        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-                        text=True,
-                        stderr=subprocess.DEVNULL,
-                    ).strip()
-                    if output:
-                        gpu_name = output
-                        cuda_available = True
-                except Exception:
-                    pass
-
-        if gpu_name:
-            results.append(
-                CheckResult(
-                    name="GPU",
-                    passed=True,
-                    message=f"GPU: {gpu_name}",
-                )
-            )
-        else:
-            results.append(
-                CheckResult(
-                    name="GPU",
-                    passed=False,
-                    message="No GPU detected",
-                    fix_hint="Install an NVIDIA GPU for faster OCR inference",
-                    critical=False,
-                )
-            )
-
-        if cuda_available:
-            results.append(
-                CheckResult(
-                    name="CUDA",
-                    passed=True,
-                    message="CUDA available (PaddleOCR will use GPU)",
-                )
-            )
-        else:
-            results.append(
-                CheckResult(
-                    name="CUDA",
-                    passed=False,
-                    message="CUDA not available (OCR will run on CPU -- slower)",
-                    fix_hint="Install CUDA toolkit: https://developer.nvidia.com/cuda-downloads",
-                    critical=False,
-                )
-            )
-
-        return results
-
-    # -- API Keys ------------------------------------------------------
-    def check_api_keys(self) -> List[CheckResult]:
-        """Check that API keys are configured."""
-        results: List[CheckResult] = []
-
-        # Anthropic
-        anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
-        if not anthropic_key:
-            # Check config.yaml
-            try:
-                config_path = Path("config.yaml")
-                if config_path.exists():
-                    import yaml
-                    with open(config_path, "r") as f:
-                        cfg = yaml.safe_load(f) or {}
-                    anthropic_key = cfg.get("api_keys", {}).get("anthropic", "")
-            except Exception:
-                pass
-
-        if anthropic_key:
-            masked = anthropic_key[:8] + "..." if len(anthropic_key) > 8 else "***"
-            results.append(
-                CheckResult(
-                    name="Anthropic API Key",
-                    passed=True,
-                    message=f"Anthropic key configured ({masked})",
-                )
-            )
-        else:
-            results.append(
-                CheckResult(
-                    name="Anthropic API Key",
-                    passed=False,
-                    message="Anthropic key not set",
-                    fix_hint="Set ANTHROPIC_API_KEY env var or add to config.yaml",
-                    critical=True,
-                )
-            )
-
-        # OpenAI (optional)
-        openai_key = os.environ.get("OPENAI_API_KEY", "")
-        if openai_key:
-            masked = openai_key[:8] + "..." if len(openai_key) > 8 else "***"
-            results.append(
-                CheckResult(
-                    name="OpenAI API Key",
-                    passed=True,
-                    message=f"OpenAI key configured ({masked})",
-                )
-            )
-        else:
-            results.append(
-                CheckResult(
-                    name="OpenAI API Key",
-                    passed=False,
-                    message="OpenAI key not set (optional)",
-                    fix_hint="Set OPENAI_API_KEY env var for fallback LLM support",
-                    critical=False,
-                )
-            )
-
-        return results
-
-    # -- Template files ------------------------------------------------
-    def check_templates(self) -> CheckResult:
-        """Check that template files exist in assets/templates/."""
-        templates_dir = Path("assets/templates")
-        found: List[str] = []
-        missing: List[str] = []
-
-        for tmpl_name in TEMPLATE_FILES:
-            path = templates_dir / tmpl_name
-            if path.exists():
-                found.append(tmpl_name)
-            else:
-                missing.append(tmpl_name)
-
-        if missing:
-            return CheckResult(
-                name="Template Files",
-                passed=False,
-                message=f"{len(found)}/{len(TEMPLATE_FILES)} found ({', '.join(found)})",
-                fix_hint=f"Missing: {', '.join(missing)} -- Run: python tools/calibrate.py",
-                critical=False,
-            )
-        return CheckResult(
-            name="Template Files",
-            passed=True,
-            message=f"All {len(TEMPLATE_FILES)} templates found",
         )
 
-    # -- Disk space ----------------------------------------------------
+        # Validate JSON structure
+        try:
+            with open(calib_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except json.JSONDecodeError as exc:
+            results.append(
+                CheckResult(
+                    name="Calibration JSON",
+                    passed=False,
+                    message=f"Invalid JSON: {exc}",
+                    fix_hint="Delete calibration.json and re-run offset discovery",
+                    critical=True,
+                )
+            )
+            return results
+
+        chains = data.get("chains", {})
+        if not chains:
+            results.append(
+                CheckResult(
+                    name="Calibration JSON",
+                    passed=False,
+                    message="No 'chains' key in calibration file",
+                    fix_hint="Re-run offset discovery",
+                    critical=True,
+                )
+            )
+            return results
+
+        results.append(
+            CheckResult(
+                name="Calibration JSON",
+                passed=True,
+                message=f"{len(chains)} chain(s) defined",
+            )
+        )
+
+        # Check for expected chains
+        missing = [name for name in EXPECTED_CHAINS if name not in chains]
+        present = [name for name in EXPECTED_CHAINS if name in chains]
+
+        if missing:
+            results.append(
+                CheckResult(
+                    name="Expected Chains",
+                    passed=False,
+                    message=f"{len(present)}/{len(EXPECTED_CHAINS)} found",
+                    fix_hint=f"Missing: {', '.join(missing)} — run offset discovery",
+                    critical=False,
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    name="Expected Chains",
+                    passed=True,
+                    message=f"All {len(EXPECTED_CHAINS)} expected chains present",
+                )
+            )
+
+        # Validate chain structure
+        invalid_chains = []
+        for name, chain_data in chains.items():
+            if not isinstance(chain_data, dict):
+                invalid_chains.append(name)
+                continue
+            required_keys = {"module", "base", "offsets", "type"}
+            if not required_keys.issubset(chain_data.keys()):
+                invalid_chains.append(name)
+
+        if invalid_chains:
+            results.append(
+                CheckResult(
+                    name="Chain Validation",
+                    passed=False,
+                    message=f"{len(invalid_chains)} invalid chain(s): {', '.join(invalid_chains[:5])}",
+                    fix_hint="Re-run offset discovery for invalid chains",
+                    critical=False,
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    name="Chain Validation",
+                    passed=True,
+                    message=f"All {len(chains)} chain(s) have valid structure",
+                )
+            )
+
+        return results
+
+    # -- Memory module -----------------------------------------------------
+    def check_memory_module(self) -> CheckResult:
+        """Check that the memory module is importable."""
+        try:
+            from memory.process_scanner import ProcessScanner
+            from memory.pointer_chain import ChainResolver, PointerChain
+
+            return CheckResult(
+                name="Memory Module",
+                passed=True,
+                message="memory.process_scanner and memory.pointer_chain imported OK",
+            )
+        except ImportError as exc:
+            return CheckResult(
+                name="Memory Module",
+                passed=False,
+                message=f"Cannot import memory module: {exc}",
+                fix_hint="Ensure the memory/ package is in the project root",
+                critical=True,
+            )
+
+    # -- Disk space --------------------------------------------------------
     def check_disk_space(self) -> CheckResult:
         """Check available disk space."""
         try:
-            import shutil
             total, used, free = shutil.disk_usage(".")
             free_gb = free / (1024**3)
 
@@ -612,7 +659,7 @@ class Diagnostics:
                     name="Disk Space",
                     passed=False,
                     message=f"{free_gb:.1f} GB free (low)",
-                    fix_hint="Free up disk space -- at least 1 GB recommended",
+                    fix_hint="Free up disk space — at least 1 GB recommended",
                     critical=False,
                 )
         except Exception as exc:
@@ -623,7 +670,7 @@ class Diagnostics:
                 critical=False,
             )
 
-    # -- RAM -----------------------------------------------------------
+    # -- RAM ---------------------------------------------------------------
     def check_ram(self) -> CheckResult:
         """Check available system RAM."""
         try:
@@ -643,54 +690,54 @@ class Diagnostics:
                     name="RAM",
                     passed=False,
                     message=f"{total_gb:.0f} GB (8+ GB recommended)",
-                    fix_hint="Upgrade RAM for better performance with OCR",
+                    fix_hint="Upgrade RAM for better performance",
                     critical=False,
                 )
+        except ImportError:
+            return CheckResult(
+                name="RAM",
+                passed=False,
+                message="psutil not available",
+                fix_hint="pip install psutil",
+                critical=False,
+            )
         except Exception:
             return CheckResult(
                 name="RAM",
                 passed=False,
-                message="Cannot check RAM (psutil not available)",
+                message="Cannot check RAM",
                 fix_hint="pip install psutil",
                 critical=False,
             )
 
-    # -- Run all checks ------------------------------------------------
+    # -- Run all checks ----------------------------------------------------
     def run_all(self) -> List[CheckResult]:
         """Run all diagnostic checks and return results."""
         self.results = []
 
-        # Python version
+        # Environment
         self.results.append(self.check_python_version())
-
-        # Operating system
         self.results.append(self.check_operating_system())
+        self.results.append(self.check_architecture())
 
-        # Required dependencies
+        # Dependencies
         self.results.extend(self.check_required_dependencies())
-
-        # Optional dependencies
         self.results.extend(self.check_optional_dependencies())
 
-        # BYOND installation
-        self.results.extend(self.check_byond_installation())
+        # Memory module
+        self.results.append(self.check_memory_module())
 
-        # Game window
-        self.results.append(self.check_game_window())
+        # Process
+        self.results.append(self.check_byond_process())
+        self.results.append(self.check_memory_access())
+        self.results.append(self.check_memory_regions())
+        self.results.append(self.check_process_architecture())
 
-        # GPU / CUDA
-        self.results.extend(self.check_gpu())
+        # Calibration
+        self.results.extend(self.check_calibration())
 
-        # API keys
-        self.results.extend(self.check_api_keys())
-
-        # Template files
-        self.results.append(self.check_templates())
-
-        # Disk space
+        # Resources
         self.results.append(self.check_disk_space())
-
-        # RAM
         self.results.append(self.check_ram())
 
         return self.results
@@ -702,7 +749,8 @@ class Diagnostics:
 def print_report(results: List[CheckResult], verbose: bool = False) -> None:
     """Print a formatted diagnostic report."""
     print("\n" + "=" * 62)
-    print("         DU AI Bot -- System Diagnostics")
+    print("         DU AI Bot V3 -- System Diagnostics")
+    print("         Memory Architecture Readiness Check")
     print("=" * 62 + "\n")
 
     passed = sum(1 for r in results if r.passed)
@@ -753,13 +801,11 @@ def attempt_fix(results: List[CheckResult]) -> None:
     for result in results:
         if not result.passed and result.fix_hint:
             if "pip install" in result.fix_hint.lower():
-                # Extract pip command
                 hint = result.fix_hint
-                if "pip install" in hint:
-                    start = hint.lower().find("pip install")
-                    cmd = hint[start:].split(";")[0].strip()
-                    print(f"  {result.name}:")
-                    print(f"    $ {cmd}")
+                start = hint.lower().find("pip install")
+                cmd = hint[start:].split(";")[0].strip()
+                print(f"  {result.name}:")
+                print(f"    $ {cmd}")
 
     print("\n  Run the commands above, then re-run diagnostics.")
     print("  For other issues, follow the manual fix hints in the report.\n")
@@ -771,7 +817,7 @@ def attempt_fix(results: List[CheckResult]) -> None:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="diagnose",
-        description="System readiness checker for DU AI Bot",
+        description="System readiness checker for DU AI Bot V3 (memory architecture)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -805,7 +851,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.fix:
         attempt_fix(results)
 
-    # Return exit code: 0 if all critical checks pass, 1 otherwise
     critical_failed = any(not r.passed and r.critical for r in results)
     return 1 if critical_failed else 0
 
