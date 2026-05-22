@@ -1,0 +1,26 @@
+# Dragon Universe AI Automation System — Dependencies
+# ===================================================
+
+# Screen capture
+bettercam>=0.1.0
+mss>=9.0.0
+
+# Computer vision
+opencv-python>=4.8.0
+paddleocr>=2.7.0
+numpy>=1.24.0
+
+# Input automation
+pydirectinput>=1.0.4
+pywin32>=306
+
+# AI / LLM
+openai>=1.0.0
+anthropic>=0.25.0
+
+# Utilities
+pyyaml>=6.0
+psutil>=5.9.0
+
+# State machine
+transitions>=0.9.0

@@ -1,0 +1,76 @@
+# Dragon Universe AI Automation System — Configuration
+# ====================================================
+
+# Target frames per second for the main loop
+fps: 30
+
+# LLM model for strategic decisions
+llm_model: "claude-sonnet-4-20250514"
+
+# Human-likeness level for input randomization
+# Options: low, medium, high
+human_likeness: "high"
+
+# Detection thresholds for computer vision
+detection_thresholds:
+  template: 0.8        # Template matching confidence (0.0 - 1.0)
+  ocr_confidence: 0.7  # Minimum OCR confidence (0.0 - 1.0)
+
+# Game window identification
+game_window_title: "Dragon Universe"
+
+# Training preference when multiple options are available
+# Options: auto, leech, time_chamber, shadow_spar
+training_preference: "auto"
+
+# Emergency stop key (press to immediately halt all input)
+emergency_stop_key: "f12"
+
+# AFK timeout — pause automation after this many minutes of no human input
+afk_timeout_minutes: 5
+
+# Key bindings (DU game controls)
+key_bindings:
+  up: "w"
+  down: "s"
+  left: "a"
+  right: "d"
+  fly: "space"
+  descend: "shift"
+  interact: "enter"
+  cancel: "esc"
+  target_lock: "tab"
+  skills: ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10"]
+  transform: "f"
+  power_up: "p"
+  command: ";"
+
+# API keys for LLM providers (keep secret)
+api_keys:
+  anthropic: ""
+  openai: ""
+
+# Server intelligence settings
+server_intel:
+  enabled: true
+  monitor_interval_seconds: 60
+  default_server_ip: ""
+  default_server_port: 5000
+
+# Vision module settings
+vision:
+  capture_backend: "bettercam"  # bettercam or mss
+  use_gpu_for_ocr: true
+  templates_dir: "assets/templates"
+
+# Brain / strategy settings
+brain:
+  llm_strategy_interval_seconds: 5
+  max_chat_history: 20
+  combat_health_threshold: 0.3  # Flee below 30% health
+
+# Logging configuration
+logging:
+  level: "INFO"
+  log_dir: "logs"
+  max_log_files: 10
