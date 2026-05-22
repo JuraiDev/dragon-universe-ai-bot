@@ -32,13 +32,16 @@ Example
 
 from __future__ import annotations
 
+from vision.auto_calibrate import AutoCalibrator, UICalibration
 from vision.capture import ScreenCapture
 from vision.matcher import MatchResult, TemplateMatcher
 from vision.ocr_reader import OCRReader
 
 __all__ = [
-    "ScreenCapture",
-    "TemplateMatcher",
+    "AutoCalibrator",
     "MatchResult",
     "OCRReader",
+    "ScreenCapture",
+    "TemplateMatcher",
+    "UICalibration",
 ]
