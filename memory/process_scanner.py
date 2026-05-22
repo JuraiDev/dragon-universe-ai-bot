@@ -1,52 +1,55 @@
 """
-Process memory scanner for Windows.
+process_scanner.py — Windows Process Memory Scanner for Dragon Universe AI Bot V3.
 
-Wraps Windows API calls (ReadProcessMemory, VirtualQueryEx, etc.) to
-scan and read from another process's address space.
+Provides the ProcessScanner class for finding, attaching to, and reading memory
+from the BYOND Dream Seeker process. All memory reads go through ctypes.windll.kernel32
+with comprehensive error handling and cross-platform graceful degradation.
 
 Example::
-
-    scanner = ProcessScanner("dreamseeker.exe")
-    for result in scanner.first_scan(847, "int32"):
-        print(f"0x{result.address:08X} = {result.value}")
-    for result in scanner.next_scan(623):
-        print(f"0x{result.address:08X} = {result.value}")
+    scanner = ProcessScanner()
+    pid = scanner.find_process("dreamseeker.exe")
+    handle = scanner.open_process(pid)
+    val = scanner.read_int32(0x7FFF12340000)
+    scanner.close_process(handle)
 """
 
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes
-import json
+import logging
+import os
 import struct
 import sys
-import time
-from dataclasses import dataclass, field
-from enum import IntEnum
-from pathlib import Path
-from typing import (
-    Any,
-    Dict,
-    Iterator,
-    List,
-    Optional,
-    Tuple,
-    Union,
-)
+from typing import Any
 
 # ---------------------------------------------------------------------------
-# Windows API constants & types
+# Platform guard — allow import / test on non-Windows machines
 # ---------------------------------------------------------------------------
+_WINDOWS: bool = sys.platform == "win32"
 
+if _WINDOWS:
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.windll.kernel32
+    _psapi = ctypes.windll.psapi
+else:
+    _kernel32 = None  # type: ignore[assignment]
+    _psapi = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Windows constants
+# ---------------------------------------------------------------------------
 PROCESS_VM_READ = 0x0010
-PROCESS_VM_WRITE = 0x0020
-PROCESS_VM_OPERATION = 0x0008
 PROCESS_QUERY_INFORMATION = 0x0400
+PROCESS_VM_OPERATION = 0x0008
+PROCESS_ALL_ACCESS = 0x1F0FFF
+TH32CS_SNAPPROCESS = 0x00000002
+TH32CS_SNAPMODULE = 0x00000008
+TH32CS_SNAPMODULE32 = 0x00000010
 
-MEM_COMMIT = 0x1000
-MEM_FREE = 0x10000
-MEM_RESERVE = 0x2000
-
+# Memory page protection constants
 PAGE_NOACCESS = 0x01
 PAGE_READONLY = 0x02
 PAGE_READWRITE = 0x04
@@ -59,640 +62,812 @@ PAGE_GUARD = 0x100
 PAGE_NOCACHE = 0x200
 PAGE_WRITECOMBINE = 0x400
 
-SIZE_T = ctypes.c_size_t
+# Memory state constants
+MEM_COMMIT = 0x1000
+MEM_RESERVE = 0x2000
+MEM_FREE = 0x10000
+
+_READABLE_PROTECTIONS = frozenset(
+    {
+        PAGE_READONLY,
+        PAGE_READWRITE,
+        PAGE_EXECUTE_READ,
+        PAGE_EXECUTE_READWRITE,
+        PAGE_WRITECOPY,
+        PAGE_EXECUTE_WRITECOPY,
+    }
+)
+
+# ---------------------------------------------------------------------------
+# Windows structures
+# ---------------------------------------------------------------------------
+
+
+class PROCESSENTRY32(ctypes.Structure):
+    """Describes an entry from a list of processes at snapshot time."""
+
+    _fields_ = [
+        ("dwSize", ctypes.c_ulong),
+        ("cntUsage", ctypes.c_ulong),
+        ("th32ProcessID", ctypes.c_ulong),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", ctypes.c_ulong),
+        ("cntThreads", ctypes.c_ulong),
+        ("th32ParentProcessID", ctypes.c_ulong),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", ctypes.c_ulong),
+        ("szExeFile", ctypes.c_char * 260),
+    ]
+
+
+class MODULEENTRY32(ctypes.Structure):
+    """Describes an entry from a list of modules at snapshot time."""
+
+    _fields_ = [
+        ("dwSize", ctypes.c_ulong),
+        ("th32ModuleID", ctypes.c_ulong),
+        ("th32ProcessID", ctypes.c_ulong),
+        ("GlblcntUsage", ctypes.c_ulong),
+        ("ProccntUsage", ctypes.c_ulong),
+        ("modBaseAddr", ctypes.POINTER(ctypes.c_ubyte)),
+        ("modBaseSize", ctypes.c_ulong),
+        ("hModule", ctypes.c_void_p),
+        ("szModule", ctypes.c_char * 256),
+        ("szExePath", ctypes.c_char * 260),
+    ]
 
 
 class MEMORY_BASIC_INFORMATION(ctypes.Structure):
-    """Windows MEMORY_BASIC_INFORMATION structure."""
+    """Contains information about a range of pages in the virtual address space."""
 
     _fields_ = [
-        ("BaseAddress", ctypes.c_void_p),
-        ("AllocationBase", ctypes.c_void_p),
-        ("AllocationProtect", ctypes.wintypes.DWORD),
-        ("RegionSize", SIZE_T),
-        ("State", ctypes.wintypes.DWORD),
-        ("Protect", ctypes.wintypes.DWORD),
-        ("Type", ctypes.wintypes.DWORD),
+        ("BaseAddress", ctypes.c_size_t),
+        ("AllocationBase", ctypes.c_size_t),
+        ("AllocationProtect", ctypes.c_ulong),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", ctypes.c_ulong),
+        ("Protect", ctypes.c_ulong),
+        ("Type", ctypes.c_ulong),
+    ]
+
+
+class SYSTEM_INFO(ctypes.Structure):
+    """Contains information about the current computer system."""
+
+    _fields_ = [
+        ("wProcessorArchitecture", ctypes.c_ushort),
+        ("wReserved", ctypes.c_ushort),
+        ("dwPageSize", ctypes.c_ulong),
+        ("lpMinimumApplicationAddress", ctypes.c_void_p),
+        ("lpMaximumApplicationAddress", ctypes.c_void_p),
+        ("dwActiveProcessorMask", ctypes.c_void_p),
+        ("dwNumberOfProcessors", ctypes.c_ulong),
+        ("dwProcessorType", ctypes.c_ulong),
+        ("dwAllocationGranularity", ctypes.c_ulong),
+        ("wProcessorLevel", ctypes.c_ushort),
+        ("wProcessorRevision", ctypes.c_ushort),
     ]
 
 
 # ---------------------------------------------------------------------------
-# Data classes
+# Helpers
 # ---------------------------------------------------------------------------
 
-@dataclass
-class MemoryRegion:
-    """A readable memory region in the target process."""
 
-    base: int
-    size: int
-    protect: int
-
-    @property
-    def end(self) -> int:
-        return self.base + self.size
-
-    def __repr__(self) -> str:
-        return f"MemoryRegion(0x{self.base:08X} - 0x{self.end:08X}, size={self.size:,})"
+def _is_readable_region(mbi: MEMORY_BASIC_INFORMATION) -> bool:
+    """Return True if a MEMORY_BASIC_INFORMATION region is committed and readable."""
+    if mbi.State != MEM_COMMIT:
+        return False
+    if mbi.Protect == 0:
+        return False
+    # Exclude guard pages to avoid exceptions
+    if mbi.Protect & PAGE_GUARD:
+        return False
+    return (mbi.Protect & 0xFF) in _READABLE_PROTECTIONS
 
 
-@dataclass
-class ScanResult:
-    """A single result from a memory scan."""
-
-    address: int
-    value: Union[int, float, str, bytes]
-    value_type: str
-
-    def __repr__(self) -> str:
-        if isinstance(self.value, float):
-            val_str = f"{self.value:.4f}"
-        elif isinstance(self.value, bytes):
-            val_str = self.value.hex()[:32]
-        else:
-            val_str = str(self.value)
-        return f"ScanResult(0x{self.address:08X}, {self.value_type}, {val_str})"
-
-
-@dataclass
-class PointerChainResult:
-    """A resolved pointer chain."""
-
-    base_module: str
-    base_address: int
-    offsets: List[int]
-    final_address: int
-
-    def __repr__(self) -> str:
-        chain = " -> ".join(f"[0x{o:X}]" for o in self.offsets)
-        return f"PointerChain({self.base_module}+0x{self.base_address:X} -> {chain} -> 0x{self.final_address:08X})"
-
-
-    def to_dict(self) -> dict:
-        return {
-            "module": self.base_module,
-            "base": self.base_address,
-            "offsets": self.offsets,
-            "final_address": self.final_address,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "PointerChainResult":
-        return cls(
-            base_module=data["module"],
-            base_address=data["base"],
-            offsets=data["offsets"],
-            final_address=data["final_address"],
-        )
+def _get_system_info() -> SYSTEM_INFO:
+    """Retrieve SYSTEM_INFO for the local machine."""
+    si = SYSTEM_INFO()
+    if _WINDOWS and _kernel32 is not None:
+        _kernel32.GetSystemInfo(ctypes.byref(si))
+    return si
 
 
 # ---------------------------------------------------------------------------
-# Process scanner
+# ProcessScanner
 # ---------------------------------------------------------------------------
+
 
 class ProcessScanner:
-    """Scan and read memory from a Windows process.
+    """Scan, attach to, and read memory from a Windows process.
 
-    Wraps Windows API calls to search for values, read pointer chains,
-    and enumerate memory regions in the target process.
+    All methods gracefully degrade on non-Windows platforms (returning ``None``
+    or empty collections) so that tests and development can happen anywhere.
+
+    Attributes:
+        process_handle: The currently open process handle, or ``None``.
+        pid: The process ID currently attached to, or ``None``.
+        is_64bit: ``True`` if the target process is 64-bit.
+        pointer_size: Size of a pointer in the target process (4 or 8).
     """
 
-    _readable_protections: Tuple[int, ...] = (
-        PAGE_READONLY,
-        PAGE_READWRITE,
-        PAGE_WRITECOPY,
-        PAGE_EXECUTE_READ,
-        PAGE_EXECUTE_READWRITE,
-        PAGE_EXECUTE_WRITECOPY,
-    )
+    def __init__(self) -> None:
+        self.process_handle: int | None = None
+        self.pid: int | None = None
+        self.is_64bit: bool = _WINDOWS and (ctypes.sizeof(ctypes.c_void_p) == 8)
+        self.pointer_size: int = 8 if self.is_64bit else 4
+        self._arch_checked: bool = False
+        self._module_cache: dict[str, int] = {}  # name -> base address
+        logger.info("ProcessScanner initialized (platform=%s, is_64bit=%s)", sys.platform, self.is_64bit)
 
-    def __init__(self, process_name: str = "dreamseeker.exe") -> None:
-        self.process_name: str = process_name
-        self.pid: Optional[int] = None
-        self.handle: Optional[int] = None
-        self.arch: str = "unknown"
-        self._regions: List[MemoryRegion] = []
-        self._last_scan_results: List[ScanResult] = []
-        self._modules: Dict[str, int] = {}
+    # ── Lifecycle ──
 
-        self._kernel32 = ctypes.windll.kernel32
-        self._psapi = ctypes.windll.psapi
-
-        self._open_process()
-        if self.handle:
-            self._detect_architecture()
-            self._enum_modules()
-            self._enum_regions()
-
-    # -- Windows API wrappers ------------------------------------------------
-
-    def _open_process(self) -> None:
-        """Find the process by name and open a handle."""
-        try:
-            import psutil
-        except ImportError:
-            # Fallback: use ctypes snapshot
-            self._open_process_ctypes()
-            return
-
-        for proc in psutil.process_iter(["pid", "name"]):
-            if proc.info["name"].lower() == self.process_name.lower():
-                self.pid = proc.info["pid"]
-                break
-
-        if self.pid is None:
-            return
-
-        self.handle = self._kernel32.OpenProcess(
-            PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, False, self.pid
-        )
-        if not self.handle:
-            self.pid = None
-
-    def _open_process_ctypes(self) -> None:
-        """Fallback process enumeration using ctypes."""
-        # This is a simplified fallback; psutil is preferred
-        pass
-
-    def _detect_architecture(self) -> None:
-        """Detect whether the target process is x86 or x86_64."""
-        if sys.maxsize <= 2**32:
-            self.arch = "x86"
-            return
-
-        try:
-            is_wow64 = ctypes.wintypes.BOOL()
-            self._kernel32.IsWow64Process(self.handle, ctypes.byref(is_wow64))
-            self.arch = "x86" if is_wow64.value else "x64"
-        except Exception:
-            self.arch = "x64"
-
-    def _enum_modules(self) -> None:
-        """Enumerate loaded modules and record their base addresses."""
-        if not self.handle:
-            return
-
-        h_mods = (ctypes.wintypes.HMODULE * 1024)()
-        cb_needed = ctypes.wintypes.DWORD()
-
-        if self._psapi.EnumProcessModules(
-            self.handle, ctypes.byref(h_mods), ctypes.sizeof(h_mods), ctypes.byref(cb_needed)
-        ):
-            count = cb_needed.value // ctypes.sizeof(ctypes.wintypes.HMODULE)
-            for i in range(count):
-                mod_base = h_mods[i]
-                name_buf = ctypes.create_unicode_buffer(260)
-                if self._psapi.GetModuleBaseNameW(self.handle, mod_base, name_buf, 260):
-                    self._modules[name_buf.value] = mod_base
-
-    def _enum_regions(self) -> None:
-        """Enumerate all readable memory regions."""
-        if not self.handle:
-            return
-
-        self._regions = []
-        address = 0
-        mbi = MEMORY_BASIC_INFORMATION()
-
-        while True:
-            result = self._kernel32.VirtualQueryEx(
-                self.handle,
-                ctypes.c_void_p(address),
-                ctypes.byref(mbi),
-                ctypes.sizeof(mbi),
-            )
-            if result == 0:
-                break
-
-            if (
-                mbi.State == MEM_COMMIT
-                and mbi.Protect in self._readable_protections
-                and mbi.RegionSize > 0
-            ):
-                self._regions.append(
-                    MemoryRegion(
-                        base=mbi.BaseAddress,
-                        size=mbi.RegionSize,
-                        protect=mbi.Protect,
-                    )
-                )
-
-            address = mbi.BaseAddress + mbi.RegionSize
-            if address > 0x7FFF_FFFF_FFFF_FFFF:
-                break
-
-    # -- Public properties ---------------------------------------------------
-
-    @property
-    def is_open(self) -> bool:
-        """Whether the process handle is valid and open."""
-        return self.handle is not None and self.handle != 0
-
-    @property
-    def regions(self) -> List[MemoryRegion]:
-        """List of readable memory regions."""
-        return self._regions
-
-    @property
-    def modules(self) -> Dict[str, int]:
-        """Dictionary of module name -> base address."""
-        return self._modules
-
-    @property
-    def last_scan_results(self) -> List[ScanResult]:
-        """Results from the most recent scan."""
-        return self._last_scan_results
-
-    # -- Memory reading ------------------------------------------------------
-
-    def read_memory(self, address: int, size: int) -> Optional[bytes]:
-        """Read raw bytes from the target process.
+    def find_process(self, process_name: str = "dreamseeker.exe") -> int | None:
+        """Find the PID of *process_name* using a Toolhelp32 snapshot.
 
         Args:
-            address: Virtual address in the target process.
-            size: Number of bytes to read.
+            process_name: The executable name to search for (case-insensitive).
 
         Returns:
-            Raw bytes, or ``None`` on failure.
+            The process ID, or ``None`` if not found / not on Windows.
         """
-        if not self.handle:
+        if not _WINDOWS or _kernel32 is None:
+            logger.debug("find_process: not on Windows, returning None")
             return None
 
-        buf = ctypes.create_string_buffer(size)
-        bytes_read = SIZE_T()
+        pe32 = PROCESSENTRY32()
+        pe32.dwSize = ctypes.sizeof(PROCESSENTRY32)
 
-        success = self._kernel32.ReadProcessMemory(
-            self.handle,
+        snap = _kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap == -1:
+            err = ctypes.get_last_error()
+            logger.error("CreateToolhelp32Snapshot failed: error=%d", err)
+            return None
+
+        try:
+            if not _kernel32.Process32First(snap, ctypes.byref(pe32)):
+                err = ctypes.get_last_error()
+                logger.error("Process32First failed: error=%d", err)
+                return None
+
+            target_lower = process_name.lower().encode("ascii", "ignore")
+            while True:
+                exe_name = pe32.szExeFile.decode("ascii", "ignore").lower().rstrip("\x00")
+                if exe_name == target_lower.decode("ascii"):
+                    pid = int(pe32.th32ProcessID)
+                    logger.info("Found process '%s' with PID=%d", process_name, pid)
+                    return pid
+                if not _kernel32.Process32Next(snap, ctypes.byref(pe32)):
+                    break
+
+            logger.warning("Process '%s' not found in snapshot", process_name)
+            return None
+        finally:
+            _kernel32.CloseHandle(snap)
+
+    def open_process(self, pid: int) -> int | None:
+        """Open a handle to *pid* with read + query rights.
+
+        Args:
+            pid: The target process ID.
+
+        Returns:
+            The process handle, or ``None`` on failure.
+        """
+        if not _WINDOWS or _kernel32 is None:
+            logger.debug("open_process: not on Windows, returning None")
+            return None
+
+        if pid <= 0:
+            logger.error("open_process: invalid PID=%d", pid)
+            return None
+
+        access = PROCESS_VM_READ | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION
+        handle = _kernel32.OpenProcess(access, False, pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            logger.error("OpenProcess(PID=%d) failed: error=%d", pid, err)
+            return None
+
+        self.process_handle = handle
+        self.pid = pid
+        self._module_cache.clear()
+        self._detect_architecture()
+        logger.info("Opened process PID=%d handle=%d arch=%s", pid, handle, "x64" if self.is_64bit else "x86")
+        return handle
+
+    def close_process(self, handle: int | None = None) -> None:
+        """Close a process handle (defaults to the currently attached one)."""
+        h = handle or self.process_handle
+        if h and _WINDOWS and _kernel32 is not None:
+            _kernel32.CloseHandle(h)
+            logger.debug("Closed process handle=%d", h)
+        self.process_handle = None
+        self.pid = None
+        self._module_cache.clear()
+
+    def auto_attach(self, process_name: str = "dreamseeker.exe") -> bool:
+        """Convenience: find + open in one call.
+
+        Returns:
+            ``True`` if successfully attached.
+        """
+        pid = self.find_process(process_name)
+        if pid is None:
+            return False
+        handle = self.open_process(pid)
+        return handle is not None
+
+    # ── Architecture detection ──
+
+    def _detect_architecture(self) -> None:
+        """Determine whether the target process is 64-bit via IsWow64Process."""
+        if not _WINDOWS or self.process_handle is None:
+            return
+
+        try:
+            # IsWow64Process only exists on 64-bit Windows
+            is_wow64 = ctypes.c_bool(False)
+            fn = _kernel32.IsWow64Process
+            fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_bool)]
+            fn.restype = wintypes.BOOL
+            if fn(self.process_handle, ctypes.byref(is_wow64)):
+                # If we're 64-bit host and target is NOT Wow64, target is 64-bit
+                # If we're 32-bit host, target must be 32-bit
+                host_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+                if host_64:
+                    self.is_64bit = not is_wow64.value
+                else:
+                    self.is_64bit = False
+                self.pointer_size = 8 if self.is_64bit else 4
+                self._arch_checked = True
+                logger.debug("Target arch detected: is_64bit=%s", self.is_64bit)
+        except Exception as exc:
+            logger.warning("Architecture detection failed: %s", exc)
+
+    # ── Process info ──
+
+    def is_process_running(self, pid: int | None = None) -> bool:
+        """Check whether *pid* (or the attached PID) is still alive.
+
+        Uses OpenProcess with SYNCHRONIZE + QUERY_INFO as the most reliable
+        cross-Windows check.
+        """
+        target = pid or self.pid
+        if target is None:
+            return False
+        if not _WINDOWS or _kernel32 is None:
+            return False
+
+        handle = _kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, target)
+        if not handle:
+            return False
+        _kernel32.CloseHandle(handle)
+        return True
+
+    def get_process_info(self, pid: int | None = None) -> dict[str, Any]:
+        """Gather metadata about a process.
+
+        Returns a dict with keys: ``pid``, ``name``, ``path``,
+        ``is_64bit``, ``pointer_size``.
+        """
+        target = pid or self.pid
+        info: dict[str, Any] = {
+            "pid": target,
+            "name": None,
+            "path": None,
+            "is_64bit": self.is_64bit,
+            "pointer_size": self.pointer_size,
+            "base_address": None,
+            "memory_usage_mb": None,
+        }
+        if target is None or not _WINDOWS or _kernel32 is None:
+            return info
+
+        # Name via Toolhelp
+        pe32 = PROCESSENTRY32()
+        pe32.dwSize = ctypes.sizeof(PROCESSENTRY32)
+        snap = _kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap != -1:
+            try:
+                if _kernel32.Process32First(snap, ctypes.byref(pe32)):
+                    while True:
+                        if pe32.th32ProcessID == target:
+                            info["name"] = pe32.szExeFile.decode("ascii", "ignore").rstrip("\x00")
+                            break
+                        if not _kernel32.Process32Next(snap, ctypes.byref(pe32)):
+                            break
+            finally:
+                _kernel32.CloseHandle(snap)
+
+        # Path + memory via PSAPI if handle available
+        if self.process_handle:
+            buf = ctypes.create_string_buffer(512)
+            if _psapi is not None:
+                ret = _psapi.GetModuleFileNameExA(self.process_handle, 0, buf, 512)
+                if ret:
+                    info["path"] = buf.value.decode("ascii", "ignore") if buf.value else None
+
+                mem_counters = ctypes.c_ulonglong()
+                cb = ctypes.c_ulong(ctypes.sizeof(mem_counters))
+                if _psapi.GetProcessMemoryInfo(self.process_handle, ctypes.byref(mem_counters), cb):
+                    info["memory_usage_mb"] = round(mem_counters.value / (1024 * 1024), 2)
+
+            # Base address of main module
+            mod_base = self.get_module_base(info["name"] or "dreamseeker.exe")
+            info["base_address"] = mod_base
+
+        return info
+
+    def get_module_base(self, module_name: str = "dreamseeker.exe") -> int | None:
+        """Return the base load address of *module_name* inside the target process.
+
+        Results are cached per process attachment.
+        """
+        if not _WINDOWS or _kernel32 is None or self.process_handle is None:
+            return None
+
+        cache_key = module_name.lower()
+        if cache_key in self._module_cache:
+            return self._module_cache[cache_key]
+
+        # Use CreateToolhelp32Snapshot for modules (works without PSAPI)
+        snap = _kernel32.CreateToolhelp32Snapshot(
+            TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, self.pid
+        )
+        if snap == -1:
+            err = ctypes.get_last_error()
+            logger.error("CreateToolhelp32Snapshot(MODULE) failed: error=%d", err)
+            # Fallback to EnumProcessModules via PSAPI
+            return self._get_module_base_psapi(module_name)
+
+        try:
+            me32 = MODULEENTRY32()
+            me32.dwSize = ctypes.sizeof(MODULEENTRY32)
+            if not _kernel32.Module32First(snap, ctypes.byref(me32)):
+                err = ctypes.get_last_error()
+                logger.error("Module32First failed: error=%d", err)
+                return None
+
+            target_lower = module_name.lower().encode("ascii", "ignore")
+            while True:
+                mod_name = me32.szModule.decode("ascii", "ignore").lower().rstrip("\x00")
+                if mod_name == target_lower.decode("ascii"):
+                    base = ctypes.cast(me32.modBaseAddr, ctypes.c_void_p).value
+                    if base:
+                        self._module_cache[cache_key] = base
+                        logger.debug("Module '%s' base=0x%X", module_name, base)
+                        return base
+                if not _kernel32.Module32Next(snap, ctypes.byref(me32)):
+                    break
+        finally:
+            _kernel32.CloseHandle(snap)
+
+        logger.warning("Module '%s' not found, trying PSAPI fallback", module_name)
+        return self._get_module_base_psapi(module_name)
+
+    def _get_module_base_psapi(self, module_name: str) -> int | None:
+        """Fallback module enumeration using PSAPI EnumProcessModules."""
+        if _psapi is None or self.process_handle is None:
+            return None
+
+        arr_size = 1024
+        arr = (ctypes.c_void_p * arr_size)()
+        needed = ctypes.c_ulong()
+
+        if not _psapi.EnumProcessModules(
+            self.process_handle, ctypes.byref(arr), ctypes.sizeof(arr), ctypes.byref(needed)
+        ):
+            logger.error("EnumProcessModules failed")
+            return None
+
+        count = needed.value // ctypes.sizeof(ctypes.c_void_p)
+        buf = ctypes.create_string_buffer(256)
+        target_lower = module_name.lower()
+
+        for i in range(min(count, arr_size)):
+            hmod = arr[i]
+            if not hmod:
+                continue
+            ret = _psapi.GetModuleBaseNameA(self.process_handle, hmod, buf, 256)
+            if ret:
+                name = buf.value.decode("ascii", "ignore").lower() if buf.value else ""
+                if name == target_lower:
+                    self._module_cache[target_lower] = hmod
+                    logger.debug("PSAPI: Module '%s' base=0x%X", module_name, hmod)
+                    return hmod
+
+        logger.warning("PSAPI fallback: Module '%s' not found", module_name)
+        return None
+
+    def list_modules(self) -> list[dict[str, Any]]:
+        """Return a list of loaded modules in the target process.
+
+        Each dict has ``name``, ``path``, ``base``, ``size``.
+        """
+        modules: list[dict[str, Any]] = []
+        if not _WINDOWS or _kernel32 is None or self.process_handle is None:
+            return modules
+
+        snap = _kernel32.CreateToolhelp32Snapshot(
+            TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, self.pid
+        )
+        if snap == -1:
+            return modules
+
+        try:
+            me32 = MODULEENTRY32()
+            me32.dwSize = ctypes.sizeof(MODULEENTRY32)
+            if not _kernel32.Module32First(snap, ctypes.byref(me32)):
+                return modules
+            while True:
+                base = ctypes.cast(me32.modBaseAddr, ctypes.c_void_p).value or 0
+                modules.append(
+                    {
+                        "name": me32.szModule.decode("ascii", "ignore").rstrip("\x00"),
+                        "path": me32.szExePath.decode("ascii", "ignore").rstrip("\x00"),
+                        "base": base,
+                        "size": me32.modBaseSize,
+                    }
+                )
+                if not _kernel32.Module32Next(snap, ctypes.byref(me32)):
+                    break
+        finally:
+            _kernel32.CloseHandle(snap)
+
+        return modules
+
+    # ── Raw memory reads ──
+
+    def read_memory(self, address: int, size: int) -> bytes | None:
+        """Read *size* raw bytes from *address* in the target process.
+
+        Returns:
+            The raw bytes, or ``None`` on failure / not on Windows.
+        """
+        if not _WINDOWS or _kernel32 is None or self.process_handle is None:
+            return None
+        if address == 0 or size <= 0:
+            return None
+
+        buffer = ctypes.create_string_buffer(size)
+        bytes_read = ctypes.c_size_t(0)
+
+        success = _kernel32.ReadProcessMemory(
+            self.process_handle,
             ctypes.c_void_p(address),
-            buf,
+            buffer,
             size,
             ctypes.byref(bytes_read),
         )
         if not success:
+            err = ctypes.get_last_error()
+            logger.debug("ReadProcessMemory(0x%X, %d) failed: error=%d", address, size, err)
             return None
-        return buf.raw[: bytes_read.value]
 
-    def read_int32(self, address: int) -> Optional[int]:
-        """Read a 32-bit signed integer."""
-        data = self.read_memory(address, 4)
-        if data is None or len(data) < 4:
-            return None
-        return struct.unpack("<i", data[:4])[0]
+        return buffer.raw[: bytes_read.value]
 
-    def read_uint32(self, address: int) -> Optional[int]:
-        """Read a 32-bit unsigned integer."""
-        data = self.read_memory(address, 4)
-        if data is None or len(data) < 4:
+    def read_int32(self, address: int) -> int | None:
+        """Read a 32-bit signed integer from *address*."""
+        raw = self.read_memory(address, 4)
+        if raw is None:
             return None
-        return struct.unpack("<I", data[:4])[0]
+        return struct.unpack("<i", raw)[0]
 
-    def read_int64(self, address: int) -> Optional[int]:
-        """Read a 64-bit signed integer."""
-        data = self.read_memory(address, 8)
-        if data is None or len(data) < 8:
+    def read_uint32(self, address: int) -> int | None:
+        """Read a 32-bit unsigned integer from *address*."""
+        raw = self.read_memory(address, 4)
+        if raw is None:
             return None
-        return struct.unpack("<q", data[:8])[0]
+        return struct.unpack("<I", raw)[0]
 
-    def read_float(self, address: int) -> Optional[float]:
-        """Read a 32-bit float."""
-        data = self.read_memory(address, 4)
-        if data is None or len(data) < 4:
+    def read_int64(self, address: int) -> int | None:
+        """Read a 64-bit signed integer from *address*."""
+        raw = self.read_memory(address, 8)
+        if raw is None:
             return None
-        return struct.unpack("<f", data[:4])[0]
+        return struct.unpack("<q", raw)[0]
 
-    def read_double(self, address: int) -> Optional[float]:
-        """Read a 64-bit double."""
-        data = self.read_memory(address, 8)
-        if data is None or len(data) < 8:
+    def read_uint64(self, address: int) -> int | None:
+        """Read a 64-bit unsigned integer from *address*."""
+        raw = self.read_memory(address, 8)
+        if raw is None:
             return None
-        return struct.unpack("<d", data[:8])[0]
+        return struct.unpack("<Q", raw)[0]
 
-    def read_string(self, address: int, max_length: int = 256) -> Optional[str]:
-        """Read a null-terminated ASCII/UTF-8 string."""
-        data = self.read_memory(address, max_length)
-        if data is None:
+    def read_int16(self, address: int) -> int | None:
+        """Read a 16-bit signed integer from *address*."""
+        raw = self.read_memory(address, 2)
+        if raw is None:
             return None
-        null_idx = data.find(b"\x00")
-        if null_idx >= 0:
-            data = data[:null_idx]
+        return struct.unpack("<h", raw)[0]
+
+    def read_uint16(self, address: int) -> int | None:
+        """Read a 16-bit unsigned integer from *address*."""
+        raw = self.read_memory(address, 2)
+        if raw is None:
+            return None
+        return struct.unpack("<H", raw)[0]
+
+    def read_int8(self, address: int) -> int | None:
+        """Read an 8-bit signed integer from *address*."""
+        raw = self.read_memory(address, 1)
+        if raw is None:
+            return None
+        return struct.unpack("<b", raw)[0]
+
+    def read_uint8(self, address: int) -> int | None:
+        """Read an 8-bit unsigned integer from *address*."""
+        raw = self.read_memory(address, 1)
+        if raw is None:
+            return None
+        return struct.unpack("<B", raw)[0]
+
+    def read_float(self, address: int) -> float | None:
+        """Read a 32-bit IEEE-754 float from *address*."""
+        raw = self.read_memory(address, 4)
+        if raw is None:
+            return None
+        return struct.unpack("<f", raw)[0]
+
+    def read_double(self, address: int) -> float | None:
+        """Read a 64-bit IEEE-754 double from *address*."""
+        raw = self.read_memory(address, 8)
+        if raw is None:
+            return None
+        return struct.unpack("<d", raw)[0]
+
+    def read_bool(self, address: int) -> bool | None:
+        """Read a single byte as a boolean from *address*."""
+        raw = self.read_memory(address, 1)
+        if raw is None:
+            return None
+        return raw[0] != 0
+
+    def read_pointer(self, address: int) -> int | None:
+        """Read a pointer-sized integer (4 or 8 bytes) from *address*.
+
+        Automatically selects the correct width based on the target process
+        architecture detected at attach time.
+        """
+        if self.is_64bit:
+            return self.read_uint64(address)
+        return self.read_uint32(address)
+
+    def read_string(self, address: int, max_length: int = 256, encoding: str = "utf-8") -> str | None:
+        """Read a null-terminated string from *address*.
+
+        Args:
+            address: The memory address of the first character.
+            max_length: Maximum bytes to read before giving up.
+            encoding: String encoding (default ``utf-8``; use ``latin-1`` for
+                BYOND's internal strings).
+
+        Returns:
+            The decoded string, or ``None`` on failure.
+        """
+        if not _WINDOWS or _kernel32 is None or self.process_handle is None:
+            return None
+        if address == 0:
+            return None
+
+        # Read in chunks to avoid over-reading invalid pages
+        chunk_size = min(max_length, 256)
+        total_bytes = b""
+        offset = 0
+
+        while offset < max_length:
+            to_read = min(chunk_size, max_length - offset)
+            raw = self.read_memory(address + offset, to_read)
+            if raw is None:
+                break
+            null_idx = raw.find(b"\x00")
+            if null_idx != -1:
+                total_bytes += raw[:null_idx]
+                break
+            total_bytes += raw
+            offset += len(raw)
+            if len(raw) < to_read:
+                break
+
+        if not total_bytes:
+            return None
+
         try:
-            return data.decode("utf-8", errors="replace")
+            return total_bytes.decode(encoding)
         except UnicodeDecodeError:
-            return data.decode("latin-1", errors="replace")
+            # Fallback: latin-1 never fails
+            return total_bytes.decode("latin-1")
 
-    def read_value(self, address: int, value_type: str) -> Optional[Union[int, float, str]]:
-        """Read a typed value from memory.
-
-        Args:
-            address: Memory address.
-            value_type: One of ``int32``, ``uint32``, ``int64``, ``float``,
-                ``double``, ``string``.
-
-        Returns:
-            The decoded value, or ``None`` on failure.
-        """
-        readers = {
-            "int32": self.read_int32,
-            "uint32": self.read_uint32,
-            "int64": self.read_int64,
-            "float": self.read_float,
-            "double": self.read_double,
-            "string": self.read_string,
-        }
-        reader = readers.get(value_type)
-        if reader is None:
+    def read_wstring(self, address: int, max_length: int = 256) -> str | None:
+        """Read a null-terminated UTF-16LE (wide) string from *address*."""
+        raw = self.read_memory(address, max_length * 2)
+        if raw is None:
             return None
-        return reader(address)
+        null_idx = raw.find(b"\x00\x00")
+        if null_idx != -1:
+            raw = raw[: null_idx + 1]
+        try:
+            return raw.decode("utf-16le").rstrip("\x00")
+        except UnicodeDecodeError:
+            return raw.decode("latin-1")
 
-    def read_pointer(self, address: int) -> Optional[int]:
-        """Read a pointer-sized value (32- or 64-bit depending on arch)."""
-        if self.arch == "x64":
-            return self.read_int64(address)
-        return self.read_int32(address)
-
-    # -- Scanning ------------------------------------------------------------
-
-    def first_scan(
-        self,
-        value: Union[int, float, str],
-        value_type: str = "int32",
-    ) -> List[ScanResult]:
-        """Perform an initial scan for a value across all readable memory.
+    def read_array(self, address: int, count: int, item_size: int, fmt: str) -> list[Any] | None:
+        """Read an array of uniform items from *address*.
 
         Args:
-            value: The value to search for.
-            value_type: Type of the value (``int32``, ``float``, ``string``, …).
+            address: Base address of the array.
+            count: Number of items.
+            item_size: Bytes per item.
+            fmt: ``struct`` format character (e.g. ``'<i'``, ``'<f'``).
 
         Returns:
-            List of :class:`ScanResult` where the value was found.
+            List of unpacked values, or ``None`` on failure.
         """
-        self._last_scan_results = []
-        results: List[ScanResult] = []
+        total = count * item_size
+        raw = self.read_memory(address, total)
+        if raw is None:
+            return None
+        try:
+            return list(struct.unpack(f"<{count}{fmt[-1]}", raw))
+        except struct.error:
+            logger.error("read_array: struct unpack failed (count=%d, size=%d)", count, item_size)
+            return None
 
-        if not self.is_open:
-            return results
+    # ── Memory region enumeration ──
 
-        # Build the search bytes pattern
-        pattern = self._value_to_bytes(value, value_type)
-        if pattern is None:
-            return results
+    def get_memory_regions(self, only_readable: bool = True) -> list[dict[str, Any]]:
+        """Enumerate virtual memory regions of the attached process.
 
-        element_size = len(pattern)
-
-        for region in self._regions:
-            data = self.read_memory(region.base, region.size)
-            if data is None:
-                continue
-
-            offset = 0
-            while True:
-                idx = data.find(pattern, offset)
-                if idx == -1:
-                    break
-                addr = region.base + idx
-                decoded = self._bytes_to_value(data[idx : idx + element_size], value_type)
-                if decoded is not None:
-                    result = ScanResult(
-                        address=addr,
-                        value=decoded,
-                        value_type=value_type,
-                    )
-                    results.append(result)
-                offset = idx + 1
-
-        self._last_scan_results = results
-        return results
-
-    def next_scan(self, new_value: Union[int, float, str]) -> List[ScanResult]:
-        """Filter previous scan results to only addresses matching *new_value*.
+        Uses ``VirtualQueryEx`` to walk every allocated region.  This is the
+        backbone of signature scanning and heap analysis.
 
         Args:
-            new_value: The updated value to match.
+            only_readable: If ``True``, skip PAGE_NOACCESS and guard pages.
 
         Returns:
-            Filtered list of :class:`ScanResult`.
+            List of dicts with keys ``base``, ``size``, ``protect``,
+            ``state``, ``type``.
         """
-        if not self._last_scan_results:
-            return []
+        regions: list[dict[str, Any]] = []
+        if not _WINDOWS or _kernel32 is None or self.process_handle is None:
+            return regions
 
-        value_type = self._last_scan_results[0].value_type
-        filtered: List[ScanResult] = []
+        si = _get_system_info()
+        addr = si.lpMinimumApplicationAddress or 0
+        max_addr = si.lpMaximumApplicationAddress or (1 << 47)  # 128 TiB user-space for x64
 
-        for prev in self._last_scan_results:
-            current = self.read_value(prev.address, value_type)
-            if current == new_value:
-                result = ScanResult(
-                    address=prev.address,
-                    value=current,
-                    value_type=value_type,
-                )
-                filtered.append(result)
+        mbi = MEMORY_BASIC_INFORMATION()
+        mbi_size = ctypes.sizeof(MEMORY_BASIC_INFORMATION)
 
-        self._last_scan_results = filtered
-        return filtered
-
-    def scan_nearby(
-        self,
-        center_address: int,
-        radius: int = 0x1000,
-        value_type: str = "int32",
-    ) -> List[ScanResult]:
-        """Scan memory near a known address for values of a given type.
-
-        Args:
-            center_address: Center address to scan around.
-            radius: Number of bytes before and after to scan.
-            value_type: Type of values to look for.
-
-        Returns:
-            List of nearby values found.
-        """
-        results: List[ScanResult] = []
-        if not self.is_open:
-            return results
-
-        read_size = radius * 2
-        start_addr = max(0, center_address - radius)
-
-        data = self.read_memory(start_addr, read_size)
-        if data is None:
-            return results
-
-        type_sizes = {"int32": 4, "uint32": 4, "int64": 8, "float": 4, "double": 8}
-        size = type_sizes.get(value_type, 4)
-
-        for i in range(0, len(data) - size + 1, size):
-            addr = start_addr + i
-            decoded = self._bytes_to_value(data[i : i + size], value_type)
-            if decoded is not None:
-                results.append(ScanResult(address=addr, value=decoded, value_type=value_type))
-
-        return results
-
-    # -- Pointer chain scanning ----------------------------------------------
-
-    def scan_pointer_chains(
-        self,
-        target_address: int,
-        max_depth: int = 7,
-        max_offset: int = 0x2000,
-    ) -> List[PointerChainResult]:
-        """Search for pointer chains that resolve to *target_address*.
-
-        This performs a reverse scan: starting from module base addresses,
-        it follows pointer dereferences up to *max_depth* levels to see if
-        any chain reaches *target_address*.
-
-        Args:
-            target_address: The final address the chain should resolve to.
-            max_depth: Maximum number of pointer dereferences.
-            max_offset: Maximum offset value to try at each level.
-
-        Returns:
-            List of pointer chains that resolve to the target.
-        """
-        results: List[PointerChainResult] = []
-        if not self.is_open:
-            return results
-
-        pointer_size = 8 if self.arch == "x64" else 4
-        step = max(8, pointer_size)
-
-        for mod_name, mod_base in self._modules.items():
-            # Depth 0: direct address (module base itself points to target)
-            ptr = self.read_pointer(mod_base)
-            if ptr is not None:
-                self._chain_dfs(
-                    mod_name, mod_base, [], ptr, target_address,
-                    max_depth, max_offset, pointer_size, step, results,
-                )
-
-            # Try offsets from module base
-            for offset in range(0, max_offset, step):
-                ptr = self.read_pointer(mod_base + offset)
-                if ptr is None:
-                    continue
-                self._chain_dfs(
-                    mod_name, mod_base, [offset], ptr, target_address,
-                    max_depth, max_offset, pointer_size, step, results,
-                )
-
-                if len(results) >= 50:  # Cap to avoid runaway scans
-                    return results
-
-        return results
-
-    def _chain_dfs(
-        self,
-        mod_name: str,
-        mod_base: int,
-        offsets: List[int],
-        current_ptr: int,
-        target_address: int,
-        max_depth: int,
-        max_offset: int,
-        pointer_size: int,
-        step: int,
-        results: List[PointerChainResult],
-    ) -> None:
-        """Depth-first search for pointer chains."""
-        current_depth = len(offsets)
-
-        if current_depth >= max_depth:
-            return
-
-        if current_ptr == target_address:
-            results.append(
-                PointerChainResult(
-                    base_module=mod_name,
-                    base_address=offsets[0] if offsets else 0,
-                    offsets=offsets[1:] if offsets else [],
-                    final_address=target_address,
-                )
+        while addr < max_addr:
+            ret = _kernel32.VirtualQueryEx(
+                self.process_handle, ctypes.c_void_p(addr), ctypes.byref(mbi), mbi_size
             )
-            return
+            if ret == 0:
+                break
 
-        if len(results) >= 50:
-            return
+            if mbi.State == MEM_COMMIT:
+                is_readable = _is_readable_region(mbi)
+                if not only_readable or is_readable:
+                    regions.append(
+                        {
+                            "base": mbi.BaseAddress,
+                            "size": mbi.RegionSize,
+                            "protect": mbi.Protect,
+                            "protect_name": self._protect_name(mbi.Protect),
+                            "state": mbi.State,
+                            "state_name": self._state_name(mbi.State),
+                            "type": mbi.Type,
+                            "is_readable": is_readable,
+                        }
+                    )
 
-        # If we're close, try small offsets from current pointer
-        if current_depth < max_depth - 1:
-            for next_off in range(0, max_offset, step):
-                next_ptr = self.read_pointer(current_ptr + next_off)
-                if next_ptr is None:
-                    continue
+            addr += mbi.RegionSize
+            if mbi.RegionSize == 0:
+                break
 
-                new_offsets = offsets + [next_off]
-                self._chain_dfs(
-                    mod_name, mod_base, new_offsets, next_ptr,
-                    target_address, max_depth, max_offset, pointer_size,
-                    step, results,
-                )
-
-    # -- Helper methods ------------------------------------------------------
-
-    @staticmethod
-    def _value_to_bytes(
-        value: Union[int, float, str], value_type: str
-    ) -> Optional[bytes]:
-        """Encode a Python value into bytes for memory scanning."""
-        try:
-            if value_type in ("int32",):
-                return struct.pack("<i", int(value))
-            elif value_type in ("uint32",):
-                return struct.pack("<I", int(value))
-            elif value_type == "int64":
-                return struct.pack("<q", int(value))
-            elif value_type == "float":
-                return struct.pack("<f", float(value))
-            elif value_type == "double":
-                return struct.pack("<d", float(value))
-            elif value_type == "string":
-                return str(value).encode("utf-8")
-        except (struct.error, ValueError, OverflowError):
-            return None
-        return None
+        logger.debug("Enumerated %d memory regions", len(regions))
+        return regions
 
     @staticmethod
-    def _bytes_to_value(
-        data: bytes, value_type: str
-    ) -> Optional[Union[int, float, str]]:
-        """Decode bytes into a Python value."""
-        try:
-            if value_type == "int32":
-                return struct.unpack("<i", data[:4])[0]
-            elif value_type == "uint32":
-                return struct.unpack("<I", data[:4])[0]
-            elif value_type == "int64":
-                return struct.unpack("<q", data[:8])[0]
-            elif value_type == "float":
-                return struct.unpack("<f", data[:4])[0]
-            elif value_type == "double":
-                return struct.unpack("<d", data[:8])[0]
-            elif value_type == "string":
-                idx = data.find(b"\x00")
-                if idx >= 0:
-                    data = data[:idx]
-                return data.decode("utf-8", errors="replace")
-        except (struct.error, UnicodeDecodeError):
+    def _protect_name(protect: int) -> str:
+        """Human-readable page protection name."""
+        names = {
+            PAGE_NOACCESS: "NOACCESS",
+            PAGE_READONLY: "READONLY",
+            PAGE_READWRITE: "READWRITE",
+            PAGE_WRITECOPY: "WRITECOPY",
+            PAGE_EXECUTE: "EXECUTE",
+            PAGE_EXECUTE_READ: "EXECUTE_READ",
+            PAGE_EXECUTE_READWRITE: "EXECUTE_READWRITE",
+            PAGE_EXECUTE_WRITECOPY: "EXECUTE_WRITECOPY",
+        }
+        base = protect & 0xFF
+        n = names.get(base, f"0x{base:X}")
+        if protect & PAGE_GUARD:
+            n += "|GUARD"
+        return n
+
+    @staticmethod
+    def _state_name(state: int) -> str:
+        """Human-readable memory state name."""
+        return {MEM_COMMIT: "COMMIT", MEM_RESERVE: "RESERVE", MEM_FREE: "FREE"}.get(
+            state, f"0x{state:X}"
+        )
+
+    # ── Bulk read helpers ──
+
+    def read_region_to_buffer(self, base: int, size: int) -> bytearray | None:
+        """Read an entire memory region into a mutable bytearray.
+
+        Useful for fast in-process signature scanning without calling
+        ReadProcessMemory for every candidate.
+        """
+        raw = self.read_memory(base, size)
+        return bytearray(raw) if raw is not None else None
+
+    def is_valid_address(self, address: int) -> bool:
+        """Quick check: can we read at least 1 byte from *address*?"""
+        if address == 0:
+            return False
+        raw = self.read_memory(address, 1)
+        return raw is not None
+
+    # ── Pointer chain resolution ──
+
+    def resolve_pointer_chain(self, base_address: int, offsets: list[int]) -> int | None:
+        """Walk a multi-level pointer chain.
+
+        Args:
+            base_address: The starting absolute address.
+            offsets: List of offsets to dereference sequentially.
+                The last offset is added (not dereferenced) to get the final address.
+
+        Returns:
+            The final memory address, or ``None`` if any dereference fails.
+        """
+        if base_address == 0:
             return None
-        return None
 
-    def get_module_base(self, module_name: str) -> Optional[int]:
-        """Get the base address of a loaded module."""
-        return self._modules.get(module_name)
+        addr = base_address
+        if not offsets:
+            return addr
 
-    # -- Context manager -----------------------------------------------------
+        # All but the last offset are dereferences
+        for off in offsets[:-1]:
+            addr = self.read_pointer(addr + off) if self.is_64bit else self.read_uint32(addr + off)
+            if addr is None or addr == 0:
+                logger.debug("Pointer chain broke at offset 0x%X (intermediate=0x%X)", off, addr or 0)
+                return None
 
-    def __enter__(self) -> "ProcessScanner":
+        # Last offset is added, not dereferenced
+        final = addr + offsets[-1]
+        return final
+
+    def dump_region_hex(self, address: int, size: int = 256) -> str:
+        """Return a hex+ASCII dump of memory at *address* (for debugging)."""
+        raw = self.read_memory(address, size)
+        if raw is None:
+            return f"<unreadable: 0x{address:X}>"
+
+        lines: list[str] = []
+        for i in range(0, len(raw), 16):
+            chunk = raw[i : i + 16]
+            hex_part = " ".join(f"{b:02X}" for b in chunk)
+            ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+            lines.append(f"{address + i:08X}  {hex_part:<48}  {ascii_part}")
+        return "\n".join(lines)
+
+    def __repr__(self) -> str:
+        return (
+            f"ProcessScanner(pid={self.pid}, handle={self.process_handle}, "
+            f"arch={'x64' if self.is_64bit else 'x86'})"
+        )
+
+    def __enter__(self) -> ProcessScanner:
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        self.close()
-
-    def close(self) -> None:
-        """Close the process handle and release resources."""
-        if self.handle:
-            self._kernel32.CloseHandle(self.handle)
-            self.handle = None
-            self.pid = None
+        self.close_process()
