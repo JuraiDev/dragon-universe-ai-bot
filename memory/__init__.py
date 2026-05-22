@@ -1,112 +1,46 @@
 """
-memory — Dragon Universe AI Bot V3: Process Memory Module.
+Memory Module — V3 Direct Memory Access for Dragon Universe.
 
-Reads game state directly from BYOND Dream Seeker process memory using
-Windows APIs (ReadProcessMemory, VirtualQueryEx).  No screenshots, no OCR.
+This module replaces the V2 vision pipeline with direct process memory reading.
+It provides:
 
-Submodules::
-    process_scanner    — Find/open process, raw memory reads
-    pointer_chain      — Multi-level pointer chain resolution
-    signature_scanner  — AOB (Array of Bytes) pattern scanning
-    state_extractor    — High-level game state extraction interface
+- ProcessScanner: Windows API wrapper for finding processes and reading memory
+- PointerChain: Multi-level pointer chain resolution for game values
+- ChainResolver: Batch resolution of multiple pointer chains
+- SignatureScanner: Byte-pattern scanning for finding memory offsets
+- StateExtractor: High-level game state extraction from memory
+- CalibrationResult: Offset calibration result data
 
-Example::
-    from memory import ProcessScanner, StateExtractor, create_extractor
+Usage::
+
+    from memory import ProcessScanner, StateExtractor, ChainResolver
 
     scanner = ProcessScanner()
-    if scanner.auto_attach("dreamseeker.exe"):
-        extractor = StateExtractor(scanner)
-        if extractor.calibrate():
-            state = extractor.get_player_state()
-            print(state["health"], state["bp"])
+    pid = scanner.find_process("dreamseeker.exe")
+    handle = scanner.open_process(pid)
+
+    extractor = StateExtractor(process=scanner)
+    extractor.load_calibration("offsets.json")
+
+    state = extractor.get_player_state()
+    print(f"Health: {state['health']}")
 """
 
-from memory.process_scanner import (
-    MEMORY_BASIC_INFORMATION,
-    MODULEENTRY32,
-    PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE,
-    PAGE_READONLY,
-    PAGE_READWRITE,
-    PROCESS_QUERY_INFORMATION,
-    PROCESS_VM_READ,
-    ProcessScanner,
-    SYSTEM_INFO,
-)
-from memory.pointer_chain import (
-    ALL_CHAIN_GROUPS,
-    ChainResolver,
-    DEFAULT_CHAINS,
-    IDENTITY_CHAINS,
-    LOCATION_CHAINS,
-    PLAYER_STAT_CHAINS,
-    PointerChain,
-    RESOURCE_CHAINS,
-    STATE_CHAINS,
-    TARGET_CHAINS,
-    ZENKAI_CHAINS,
-    create_resolver_with_defaults,
-)
-from memory.signature_scanner import (
-    BYOND_SIGNATURES,
-    Signature,
-    SignatureScanner,
-    _parse_pattern,
-    _pattern_to_mask,
-)
-from memory.state_extractor import (
-    CalibrationResult,
-    StateExtractor,
-)
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from memory.process_scanner import ProcessScanner
+    from memory.pointer_chain import PointerChain, ChainResolver
+    from memory.signature_scanner import SignatureScanner
+    from memory.state_extractor import StateExtractor, CalibrationResult
 
 __all__ = [
-    # process_scanner
     "ProcessScanner",
-    "MEMORY_BASIC_INFORMATION",
-    "MODULEENTRY32",
-    "SYSTEM_INFO",
-    "PAGE_EXECUTE_READ",
-    "PAGE_EXECUTE_READWRITE",
-    "PAGE_READONLY",
-    "PAGE_READWRITE",
-    "PROCESS_QUERY_INFORMATION",
-    "PROCESS_VM_READ",
-    # pointer_chain
     "PointerChain",
     "ChainResolver",
-    "DEFAULT_CHAINS",
-    "ALL_CHAIN_GROUPS",
-    "PLAYER_STAT_CHAINS",
-    "LOCATION_CHAINS",
-    "IDENTITY_CHAINS",
-    "STATE_CHAINS",
-    "TARGET_CHAINS",
-    "RESOURCE_CHAINS",
-    "ZENKAI_CHAINS",
-    "create_resolver_with_defaults",
-    # signature_scanner
-    "Signature",
     "SignatureScanner",
-    "BYOND_SIGNATURES",
-    "_parse_pattern",
-    "_pattern_to_mask",
-    # state_extractor
     "StateExtractor",
     "CalibrationResult",
 ]
-
-
-def create_extractor(process_name: str = "dreamseeker.exe") -> tuple[ProcessScanner, StateExtractor] | None:
-    """Convenience factory: attach to a process and create a calibrated extractor.
-
-    Args:
-        process_name: Executable name to search for.
-
-    Returns:
-        A ``(scanner, extractor)`` tuple, or ``None`` if attachment failed.
-    """
-    scanner = ProcessScanner()
-    if not scanner.auto_attach(process_name):
-        return None
-    extractor = StateExtractor(scanner)
-    return scanner, extractor

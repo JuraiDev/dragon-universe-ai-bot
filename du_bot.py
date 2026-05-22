@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 """
-Dragon Universe AI Automation System — Entry Point.
+Dragon Universe AI Automation System -- Entry Point (V3).
+
+V3 reads game state directly from process memory instead of screenshots.
+No CV, no OCR, no image capture — just direct memory access for exact values.
 
 Usage:
-    python du_bot.py [--config PATH] [--debug] [--no-llm]
+    python du_bot.py [--config PATH] [--debug] [--no-llm] [--calibration PATH]
 
 Arguments:
-    --config PATH   Path to the YAML configuration file (default: config.yaml)
-    --debug         Enable debug-level logging
-    --no-llm        Disable LLM strategic decisions (rule-based only)
+    --config PATH       Path to the YAML configuration file (default: config.yaml)
+    --debug             Enable debug-level logging
+    --no-llm            Disable LLM strategic decisions (rule-based only)
+    --dashboard         Auto-launch the Streamlit dashboard
+    --calibration PATH  Path to a saved memory offset calibration JSON file
 
 Examples:
     python du_bot.py
     python du_bot.py --config my_config.yaml --debug
-    python du_bot.py --no-llm  # Run without LLM calls
+    python du_bot.py --no-llm                    # Run without LLM calls
+    python du_bot.py --calibration offsets.json  # Use saved calibration
 """
 
 from __future__ import annotations
@@ -37,14 +43,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         prog="du_bot",
-        description="Dragon Universe AI Automation System",
+        description=(
+            "Dragon Universe AI Automation System V3 — "
+            "Memory-based game state reading (no screenshots)"
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python du_bot.py                    # Run with defaults
-  python du_bot.py --debug            # Enable verbose debug output
-  python du_bot.py --config alt.yaml  # Use alternate configuration
-  python du_bot.py --no-llm           # Disable LLM (rule-based only)
+  python du_bot.py                           # Run with defaults
+  python du_bot.py --debug                   # Enable verbose debug output
+  python du_bot.py --config alt.yaml         # Use alternate configuration
+  python du_bot.py --no-llm                  # Disable LLM (rule-based only)
+  python du_bot.py --calibration offsets.json  # Load saved memory offsets
         """,
     )
     parser.add_argument(
@@ -68,6 +78,15 @@ Examples:
         action="store_true",
         help="Auto-launch the Streamlit dashboard on startup",
     )
+    parser.add_argument(
+        "--calibration",
+        type=str,
+        default=None,
+        help=(
+            "Path to a saved memory offset calibration JSON file. "
+            "Generate one with: python tools/find_offsets.py"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -75,7 +94,7 @@ Examples:
 # Main entry point
 # ---------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
-    """Main entry point for the DU AI Automation System.
+    """Main entry point for the DU AI Automation System V3.
 
     Args:
         argv: Optional argument list for testing.
@@ -100,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         orchestrator = DUOrchestrator(
             config_path=args.config,
             dashboard=args.dashboard,
+            calibration_path=args.calibration,
         )
     except Exception as exc:
         print(f"ERROR: Failed to initialize orchestrator: {exc}", file=sys.stderr)

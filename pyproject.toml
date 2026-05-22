@@ -1,10 +1,11 @@
-# Dragon Universe AI Automation System — Modern Python Packaging
+# Dragon Universe AI Automation System V3 — Modern Python Packaging
 # ================================================================
 # Build:  python -m build
 # Install: pip install -e ".[dev]"
 # Lint:    make lint
 # Test:    make test
 #
+# V3: Memory-based architecture. No screenshots, no CV, no OCR.
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
@@ -15,10 +16,10 @@ build-backend = "setuptools.build_meta"
 # ---------------------------------------------------------------------------
 [project]
 name = "du-ai-bot"
-version = "2.0.0"
-description = "AI-powered automation system for the BYOND game Dragon Universe"
+version = "3.0.0"
+description = "AI-powered automation system for Dragon Universe via direct memory access"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Proprietary Gaines Games License" }
 requires-python = ">=3.10"
 authors = [
     { name = "Kevon Gaines", email = "kevon@kevongaines.com" },
@@ -28,16 +29,16 @@ keywords = [
     "dragon-universe",
     "game-bot",
     "automation",
-    "computer-vision",
+    "memory-reading",
     "ai",
+    "process-injection",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
+    "License :: Other/Proprietary License",
     "Operating System :: Microsoft :: Windows",
-    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -50,10 +51,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "bettercam>=0.1.0",
-    "mss>=9.0.0",
-    "opencv-python>=4.8.0",
-    "paddleocr>=2.7.0",
+    # V3: Vision dependencies removed (bettercam, mss, opencv-python, paddleocr)
     "numpy>=1.24.0",
     "pydirectinput>=1.0.4",
     "pywin32>=306; platform_system=='Windows'",
@@ -76,6 +74,8 @@ dev = [
 ]
 dashboard = [
     "streamlit>=1.35",
+    "pandas>=2.0",
+    "plotly>=5.0",
 ]
 all = [
     "du-ai-bot[dev,dashboard]",
@@ -97,12 +97,14 @@ Changelog = "https://github.com/kevongaines/du-ai-bot/blob/main/CHANGELOG.md"
 [tool.setuptools.packages.find]
 where = ["."]
 include = [
-    "vision*",
+    "memory*",
     "brain*",
     "knowledge*",
     "input*",
     "server_intel*",
     "core*",
+    "dashboard*",
+    "plugins*",
 ]
 
 [tool.setuptools.package-data]
@@ -161,6 +163,8 @@ ignore = [
     "D213",  # Multi-line docstring summary should start at the second line
     "S101",  # Use of assert detected
     "S311",  # Standard pseudo-random generators are not cryptographically secure
+    "S605",  # Starting a process with a shell
+    "S606",  # Starting a process without a shell
     "PLR2004", # Magic value used in comparison
     "PLR0913", # Too many arguments
     "PLR0915", # Too many statements
@@ -195,25 +199,23 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = [
-    "cv2.*",
-    "paddleocr.*",
-    "paddle.*",
     "pydirectinput.*",
     "win32gui.*",
     "win32con.*",
     "win32api.*",
-    "bettercam.*",
-    "mss.*",
+    "pywin32.*",
     "anthropic.*",
     "openai.*",
-    "pywin32.*",
+    "psutil.*",
+    "transitions.*",
+    "pydirectinput.*",
 ]
 ignore_missing_imports = true
 follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 module = [
-    "vision.*",
+    "memory.*",
     "brain.*",
     "knowledge.*",
     "input.*",
@@ -233,7 +235,7 @@ addopts = [
 ]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "vision: marks tests that require OpenCV",
+    "memory: marks tests that mock Windows memory APIs",
     "llm: marks tests that mock LLM API calls",
     "input: marks tests that mock input automation",
 ]
@@ -244,7 +246,7 @@ filterwarnings = [
 # --- Coverage ----------------------------------------------------------------
 [tool.coverage.run]
 source = [
-    "vision",
+    "memory",
     "brain",
     "knowledge",
     "input",

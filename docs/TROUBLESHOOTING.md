@@ -1,12 +1,14 @@
 # Troubleshooting Guide
 
-> Common issues and step-by-step fixes for the Dragon Universe AI Bot.
+> Common issues and step-by-step fixes for the Dragon Universe AI Bot V3.
 
 ## Table of Contents
 
 - [Installation Issues](#installation-issues)
-- [Window Detection Issues](#window-detection-issues)
-- [OCR Issues](#ocr-issues)
+- [Process Access Issues](#process-access-issues)
+- [Calibration Issues](#calibration-issues)
+- [Memory Reading Issues](#memory-reading-issues)
+- [Value Issues](#value-issues)
 - [Input Issues](#input-issues)
 - [Performance Issues](#performance-issues)
 - [LLM Issues](#llm-issues)
@@ -22,7 +24,6 @@
 **Symptoms:**
 ```
 error: Microsoft Visual C++ 14.0 is required.
-ERROR: Could not build wheels for opencv-python
 ```
 
 **Fix:**
@@ -57,224 +58,281 @@ If still failing on Windows:
 ```bash
 # Download the correct wheel from:
 # https://www.lfd.uci.edu/~gohlke/pythonlibs/#pywin32
-pip install pywin32‑306‑cp311‑cp311‑win_amd64.whl
+pip install pywin32-306-cp311-cp311-win_amd64.whl
 ```
 
 ---
 
-### Issue 3: `paddleocr` installation fails or hangs
-
-**Symptoms:** Installation hangs at "Building wheel for paddlepaddle"
-
-**Fix:**
-```bash
-# Install PaddlePaddle separately first (CPU version)
-pip install paddlepaddle -i https://pypi.tuna.tsinghua.edu.cn/simple
-
-# Then install paddleocr
-pip install paddleocr>=2.7.0
-```
-
-For GPU support:
-```bash
-# CUDA 11.x
-pip install paddlepaddle-gpu -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
-
----
-
-### Issue 4: `bettercam` not found or fails to install
+### Issue 3: `ModuleNotFoundError: No module named 'memory'`
 
 **Symptoms:**
 ```
-ERROR: No matching distribution found for bettercam
+ImportError: No module named 'memory'
 ```
 
 **Fix:**
+The `memory/` directory should exist at the project root. If it doesn't:
 ```bash
-# bettercam is Windows-only
-pip install bettercam>=0.1.0
+# Check directory structure
+ls memory/
 
-# If unavailable, the bot automatically falls back to MSS
-pip install mss>=9.0.0
+# Should contain:
+# memory/__init__.py
+# memory/process_scanner.py
+# memory/pointer_chain.py
+# memory/signature_scanner.py
+# memory/state_extractor.py
 ```
 
-The bot will detect the missing package and use MSS automatically.
-
----
-
-### Issue 5: Virtual environment activation fails
-
-**Symptoms:**
-```
-'.venv\Scripts\activate' is not recognized
-```
-
-**Fix:**
-```powershell
-# On Windows PowerShell, run as Administrator:
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-
-# Then activate:
-.venv\Scripts\Activate.ps1
-```
-
-Or use Command Prompt instead of PowerShell:
-```cmd
-.venv\Scripts\activate.bat
+If missing, clone the repository again:
+```bash
+git clone https://github.com/JuraiDev/dragon-universe-ai-bot.git
+cd dragon-universe-ai-bot
 ```
 
 ---
 
-## Window Detection Issues
+## Process Access Issues
 
-### Issue 6: Bot says "Game window not found"
+### Issue 4: "Access denied" when opening dreamseeker.exe
 
 **Symptoms:**
 ```
-INFO: Game window not found (running in demo/test mode).
+ERROR: Failed to open process handle for PID 12345. Try running as Administrator.
 ```
 
 **Fix:**
-1. Ensure BYOND and Dragon Universe are running
-2. Check the window title in `config.yaml`:
-   ```yaml
-   game_window_title: "Dragon Universe"
+1. **Run as Administrator** (most common fix):
    ```
-3. Some BYOND skins use custom titles. Try:
-   ```yaml
-   game_window_title: "BYOND"
+   Right-click Command Prompt / PowerShell -> "Run as Administrator"
    ```
-4. Run with `--debug` to see all detected window titles:
+
+2. If still failing, the game process may have anti-tamper protection:
+   - Ensure you're targeting `dreamseeker.exe` (BYOND client), not the game itself
+   - Try closing and reopening the game before starting the bot
+
+3. Check Windows UAC settings:
+   ```
+   Settings -> Accounts -> Other users -> Change User Account Control settings
+   Set to "Notify only when apps try to make changes"
+   ```
+
+---
+
+### Issue 5: Process not found ("dreamseeker.exe not found")
+
+**Symptoms:**
+```
+WARNING: dreamseeker.exe not found. Is Dragon Universe running?
+```
+
+**Fix:**
+1. Ensure Dragon Universe is actually running and connected to a server
+2. Check the process name in Task Manager:
+   ```
+   Ctrl+Shift+Esc -> Details tab -> Look for dreamseeker.exe
+   ```
+3. Some BYOND versions use a different process name. Try:
+   ```yaml
+   memory:
+     process_name: "byond.exe"  # or "dreamseeker.exe"
+   ```
+4. The bot will retry each frame — it will auto-attach when the process starts
+
+---
+
+### Issue 6: 32-bit vs 64-bit architecture mismatch
+
+**Symptoms:**
+```
+WARNING: Architecture mismatch. Python is 64-bit but target process is 32-bit.
+```
+
+**Fix:**
+1. Check your Python architecture:
+   ```python
+   import platform
+   print(platform.architecture())  # ('64bit', ...) or ('32bit', ...)
+   ```
+2. BYOND/Dream Seeker is typically 32-bit. If your Python is 64-bit, you need to:
+   - Install 32-bit Python, OR
+   - Use the `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` flag which works cross-architecture
+3. The bot should auto-detect and handle this, but if not, try running with 32-bit Python:
+   ```
+   # Download 32-bit Python from python.org
+   py -3.11-32 du_bot.py --calibration offsets.json
+   ```
+
+---
+
+## Calibration Issues
+
+### Issue 7: Calibration failed / offsets not found
+
+**Symptoms:**
+```
+WARNING: Memory calibration not loaded. Pointer chains will not work.
+CalibrationResult: total=10, found=3, failed=['health', 'ki', ...]
+```
+
+**Fix:**
+1. Run the offset finder with debug output:
    ```bash
-   python du_bot.py --debug
+   python tools/find_offsets.py --debug
    ```
-5. Check if the window is minimized (restore it)
+2. Ensure the game is running and you're logged into a character
+3. Some values may not be available in all game states:
+   - Health/ki require being in-game (not at menu)
+   - Combat flag requires being in combat
+   - Nearby entities require other players/NPCs nearby
+4. Try calibrating in different game states (combat, training, menu)
+5. If specific chains consistently fail, they may need manual updating for your game version
 
 ---
 
-### Issue 7: Window detected but capture shows black screen
-
-**Symptoms:** Frame is all zeros or black
-
-**Fix:**
-1. Ensure the game window is **visible** (not minimized)
-2. Disable Windows HDR if enabled (Settings > System > Display > HDR)
-3. Try the MSS backend instead of BetterCam:
-   ```yaml
-   vision:
-     capture_backend: "mss"
-   ```
-4. Run the game in **windowed mode**, not fullscreen
-5. Check if Windows Game Mode is interfering:
-   ```
-   Settings > Gaming > Game Mode > Off
-   ```
-
----
-
-### Issue 8: Capture region is wrong or offset
-
-**Symptoms:** UI elements not detected at correct positions
-
-**Fix:**
-1. Manually specify the capture region in code:
-   ```python
-   from vision import ScreenCapture
-   cap = ScreenCapture(target_fps=30, region=(100, 100, 800, 600))
-   # region = (x, y, width, height)
-   ```
-2. Ensure your display scaling is 100%:
-   ```
-   Settings > System > Display > Scale: 100%
-   ```
-3. Update template images to match your resolution
-
----
-
-## OCR Issues
-
-### Issue 9: OCR returns empty or garbled text
+### Issue 8: Calibration works but values are wrong after game update
 
 **Symptoms:**
 ```
-health = None  # Should be (850, 1000)
-chat = []      # Should have messages
+Health: 847/1000 (correct yesterday, now showing garbage)
 ```
 
 **Fix:**
-1. Run with `--debug` to see OCR debug output
-2. Adjust OCR regions for your resolution in `vision/ocr_reader.py`:
-   ```python
-   # Default regions (optimized for 1280x720 and 1920x1080)
-   _DEFAULT_HEALTH_REGION = (20, 20, 250, 40)    # (x, y, w, h)
-   _DEFAULT_ENERGY_REGION = (20, 65, 250, 40)
-   _DEFAULT_CHAT_REGION = (20, 600, 500, 160)
-   ```
-3. Disable GPU OCR (some GPUs cause issues):
-   ```yaml
-   vision:
-     use_gpu_for_ocr: false
-   ```
-4. Ensure the game UI is clearly visible (no overlays blocking it)
-5. Increase the OCR confidence threshold or disable it:
-   ```yaml
-   detection_thresholds:
-     ocr_confidence: 0.5   # Lower = more lenient
-   ```
-
----
-
-### Issue 10: PaddleOCR crashes on first use
-
-**Symptoms:**
-```
-RuntimeError: (PreconditionNotMet) The third-party dynamic library failed to load.
-```
-
-**Fix:**
-1. Ensure Visual C++ Redistributables are installed:
-   ```
-   https://aka.ms/vs/17/release/vc_redist.x64.exe
-   ```
-2. The bot automatically retries on CPU if GPU fails. Wait for the fallback.
-3. Force CPU mode:
-   ```yaml
-   vision:
-     use_gpu_for_ocr: false
-   ```
-4. Reinstall paddleocr:
+1. Game updates can shift memory layouts. Re-run the offset finder:
    ```bash
-   pip uninstall paddleocr paddlepaddle paddlepaddle-gpu
-   pip install paddlepaddle
-   pip install paddleocr>=2.7.0
+   python tools/find_offsets.py --output offsets_new.json
+   python du_bot.py --calibration offsets_new.json
+   ```
+2. Compare old and new calibrations:
+   ```bash
+   python -c "
+   import json
+   old = json.load(open('offsets.json'))
+   new = json.load(open('offsets_new.json'))
+   for k in old:
+       if old[k] != new.get(k):
+           print(f'{k}: {old[k]} -> {new.get(k)}')
+   "
    ```
 
 ---
 
-### Issue 11: Health/Energy values are parsed incorrectly
+### Issue 9: "No calibration file found" on startup
 
 **Symptoms:**
 ```
-health = (85, 100)  # Should be (850, 1000)
+WARNING: Calibration file not found at offsets.json
 ```
 
 **Fix:**
-1. The OCR regex expects formats like "Health: 850/1000"
-2. Check your game's UI theme -- some themes omit labels
-3. Adjust the regex pattern in `vision/ocr_reader.py`:
-   ```python
-   _HEALTH_RE = re.compile(
-       r"[Hh]ealth[:\s]*(?P<current>[\d,]+)\s*/\s*(?P<max>[\d,]+)",
-   )
+1. Run `tools/find_offsets.py` to generate the calibration file:
+   ```bash
+   python tools/find_offsets.py --output offsets.json
    ```
-4. Run with `--debug` to see the raw OCR output
+2. Specify the correct path:
+   ```bash
+   python du_bot.py --calibration /path/to/offsets.json
+   ```
+
+---
+
+## Memory Reading Issues
+
+### Issue 10: Values don't update (pointer chain returns stale data)
+
+**Symptoms:**
+```
+Health stuck at 1000/1000 even after taking damage
+```
+
+**Fix:**
+1. The pointer chain may be following wrong offsets. Verify:
+   - Re-run calibration: `python tools/find_offsets.py`
+   - Check if the base offset changed after a game update
+2. The value may be cached at a different level:
+   - Try reading at different pointer chain levels
+   - Check if the game uses a different variable for display vs internal
+3. Enable debug logging to see raw memory values:
+   ```bash
+   python du_bot.py --calibration offsets.json --debug
+   ```
+
+---
+
+### Issue 11: Intermittent read failures (values flip between correct and 0)
+
+**Symptoms:**
+```
+Health: 847/1000  ->  Health: 0/1000  ->  Health: 847/1000
+```
+
+**Fix:**
+1. This usually means the pointer chain is partially correct but unstable:
+   - The base module address may change during game events
+   - Try adding a longer offset chain
+2. Check if the memory is being reallocated during game state changes
+3. The `StateExtractor` has built-in retry logic — ensure `is_calibrated()` returns True
+
+---
+
+### Issue 12: Windows Defender / antivirus blocking memory reads
+
+**Symptoms:**
+```
+ERROR: Access denied (0x5) when calling ReadProcessMemory
+```
+
+**Fix:**
+1. Add an exclusion for the bot in Windows Defender:
+   ```
+   Settings -> Update & Security -> Windows Security -> Virus & threat protection
+   -> Manage exclusions -> Add an exclusion -> Folder -> Select your bot directory
+   ```
+2. If using third-party antivirus (Norton, McAfee, etc.), add similar exclusions
+3. The bot only **reads** memory (does not write). You may need to whitelist:
+   - `python.exe` or `pythonw.exe`
+   - Your bot directory
+
+---
+
+## Value Issues
+
+### Issue 13: Health/ki values are negative or impossibly large
+
+**Symptoms:**
+```
+Health: -858993460 / 1000   (garbage value)
+BP: 18446744073709551615    (max u64, clearly wrong)
+```
+
+**Fix:**
+1. Wrong data type — try changing `value_type` in the pointer chain:
+   - `"int32"` for most values (signed 32-bit)
+   - `"float"` for fractional values
+   - Check if the game uses 16-bit or 64-bit for specific values
+2. Wrong offset in the pointer chain — re-run calibration
+3. The memory address may contain a pointer instead of the value itself (need another dereference)
+
+---
+
+### Issue 14: String values (location, chat) are garbled
+
+**Symptoms:**
+```
+Location: "\x00\x00E\x00a\x00r\x00t\x00h\x00"
+```
+
+**Fix:**
+1. The game likely uses UTF-16 (wide character) strings:
+   - Check if `read_string` needs `encoding="utf-16-le"`
+2. Try reading with different max_length values
+3. The string may be at a different offset than expected
 
 ---
 
 ## Input Issues
 
-### Issue 12: Bot doesn't send any keyboard input
+### Issue 15: Bot doesn't send any keyboard input
 
 **Symptoms:** No actions visible in the game
 
@@ -294,7 +352,7 @@ health = (85, 100)  # Should be (850, 1000)
 
 ---
 
-### Issue 13: Emergency stop triggered unexpectedly
+### Issue 16: Emergency stop triggered unexpectedly
 
 **Symptoms:**
 ```
@@ -311,7 +369,7 @@ RuntimeError: EMERGENCY STOP triggered (F12 pressed).
 
 ---
 
-### Issue 14: Keys getting "stuck" (character keeps moving)
+### Issue 17: Keys getting "stuck" (character keeps moving)
 
 **Symptoms:** Character keeps walking in one direction after bot stops
 
@@ -325,7 +383,7 @@ RuntimeError: EMERGENCY STOP triggered (F12 pressed).
 
 ## Performance Issues
 
-### Issue 15: Low FPS (bot running slowly)
+### Issue 18: Low FPS (bot running slowly)
 
 **Symptoms:**
 ```
@@ -337,48 +395,37 @@ Capture stats -- frames=12 actual_fps=12.0  # Should be ~30
    ```yaml
    fps: 15   # Still plenty for decision-making
    ```
-2. Switch to MSS backend (lower CPU than BetterCam on some systems):
-   ```yaml
-   vision:
-     capture_backend: "mss"
-   ```
-3. Disable OCR if not needed (biggest CPU consumer):
-   ```yaml
-   # Remove or comment out OCR-dependent features
-   ```
-4. Use GPU for OCR:
-   ```yaml
-   vision:
-     use_gpu_for_ocr: true
-   ```
-5. Close unnecessary applications
-6. Reduce the LLM call frequency:
-   ```yaml
-   brain:
-     llm_strategy_interval_seconds: 15   # Default is 5
-   ```
+2. V3 should be much faster than V2. If FPS is still low:
+   - Check if LLM calls are blocking (they should be async)
+   - Check if telemetry export is too frequent
+   - Reduce the LLM call frequency:
+     ```yaml
+     brain:
+       llm_strategy_interval_seconds: 15   # Default is 5
+     ```
+3. Close unnecessary applications
 
 ---
 
-### Issue 16: High memory usage
+### Issue 19: High memory usage
 
-**Symptoms:** Bot uses 2GB+ RAM
+**Symptoms:** Bot uses 500MB+ RAM
 
 **Fix:**
-1. PaddleOCR loads large models on first use (~500MB-1GB). This is normal.
-2. The models stay in memory for performance. Memory usage stabilizes after warmup.
-3. Reduce log file retention:
-   ```yaml
-   logging:
-     max_log_files: 3
-   ```
-4. Run with `--no-llm` to avoid LLM client memory overhead
+1. V3 has much lower memory usage than V2 (no OCR models)
+2. If still high:
+   - Reduce log file retention:
+     ```yaml
+     logging:
+       max_log_files: 3
+     ```
+   - Run with `--no-llm` to avoid LLM client memory overhead
 
 ---
 
 ## LLM Issues
 
-### Issue 17: LLM calls fail with authentication error
+### Issue 20: LLM calls fail with authentication error
 
 **Symptoms:**
 ```
@@ -401,7 +448,7 @@ RuntimeError: No Anthropic API key available
 
 ---
 
-### Issue 18: LLM responses are slow (3+ seconds)
+### Issue 21: LLM responses are slow (3+ seconds)
 
 **Symptoms:** Strategy updates feel delayed
 
@@ -422,7 +469,7 @@ RuntimeError: No Anthropic API key available
 
 ## Server Intel Issues
 
-### Issue 19: Server queries always return empty
+### Issue 22: Server queries always return empty
 
 **Symptoms:**
 ```
@@ -447,94 +494,58 @@ Server 192.168.1.1:5000 -- players=?, status=offline
 
 ## Windows-Specific Issues
 
-### Issue 20: `OSError: [WinError 6] The handle is invalid` on startup
-
-**Symptoms:** Crash immediately on Windows
-
-**Fix:**
-1. Run from Command Prompt or PowerShell (not IDLE or some IDEs)
-2. Ensure you're using a supported Python version (3.10-3.12)
-3. Reinstall pywin32:
-   ```bash
-   pip uninstall pywin32
-   pip install pywin32>=306
-   ```
-
----
-
-### Issue 21: Windows Defender flags the bot as suspicious
+### Issue 23: `OSError: [WinError 6] The handle is invalid`
 
 **Symptoms:**
 ```
-Windows Defender: Threat detected - Behavior:Win32/Persistence
+OSError: [WinError 6] The handle is invalid when opening process
 ```
 
 **Fix:**
-1. This is a false positive due to the keyboard simulation
-2. Add the project folder to Windows Defender exclusions:
-   ```
-   Windows Security > Virus & threat protection > Exclusions
-   > Add an exclusion > Folder > [project path]
-   ```
-3. The bot only sends input to the BYOND window (verified by title)
+1. This usually means the process exited between find and open
+2. The bot will retry automatically on the next frame
+3. If persistent, the process may be protected:
+   - Run as Administrator
+   - Check if Windows Defender is blocking the operation
 
 ---
 
-### Issue 22: Display scaling causes wrong detection coordinates
+### Issue 24: Bot works but values are always 0
 
-**Symptoms:** Templates/OCR detect at wrong positions
+**Symptoms:**
+```
+Health: 0/0   BP: 0   Tier: 0
+```
 
 **Fix:**
-1. Set display scaling to 100%:
+1. The calibration is loaded but pointer chains resolve to wrong addresses
+2. Verify calibration was saved correctly:
+   ```bash
+   cat offsets.json | python -m json.tool
    ```
-   Settings > System > Display > Scale and layout: 100%
-   ```
-2. Or account for scaling in code (DPI awareness):
-   ```python
-   import ctypes
-   ctypes.windll.user32.SetProcessDPIAware()
+3. Check that the base module and offsets are non-zero
+4. Re-run calibration with the game in a different state (e.g., in combat)
+5. Check V3 architecture: ensure you're using `--calibration` flag:
+   ```bash
+   python du_bot.py --calibration offsets.json
    ```
 
 ---
 
-## Performance Tuning Guide
+### Issue 25: Bot crashes on startup with memory module error
 
-For optimal performance, adjust these settings based on your hardware:
-
-| Hardware Level | FPS | Capture | OCR GPU | LLM Interval |
-|---------------|-----|---------|---------|-------------|
-| Low-end (iGPU) | 10-15 | MSS | false | 30s |
-| Mid-range | 20-25 | BetterCam | true | 10s |
-| High-end (dGPU) | 30+ | BetterCam | true | 5s |
-
-**Recommended `config.yaml` for low-end systems:**
-```yaml
-fps: 15
-vision:
-  capture_backend: "mss"
-  use_gpu_for_ocr: false
-brain:
-  llm_strategy_interval_seconds: 30
-logging:
-  level: "WARNING"
+**Symptoms:**
+```
+ImportError: cannot import name 'ProcessScanner' from 'memory.process_scanner'
 ```
 
-**Recommended `config.yaml` for high-end systems:**
-```yaml
-fps: 30
-vision:
-  capture_backend: "bettercam"
-  use_gpu_for_ocr: true
-brain:
-  llm_strategy_interval_seconds: 5
-logging:
-  level: "INFO"
-```
-
----
-
-Still stuck? Open an [issue](https://github.com/JuraiDev/dragon-universe-ai-bot/issues) with:
-1. Your `config.yaml` (remove API keys!)
-2. The `--debug` log output
-3. Your Python version (`python --version`)
-4. Your OS and hardware specs
+**Fix:**
+1. The memory module is Windows-only. On non-Windows platforms:
+   - The bot will run in demo mode with placeholder values
+   - This is expected behavior for development on Linux/macOS
+2. On Windows, ensure all files are present:
+   ```bash
+   ls memory/
+   # __init__.py  process_scanner.py  pointer_chain.py
+   # signature_scanner.py  state_extractor.py
+   ```

@@ -106,6 +106,15 @@ class LLMCallMetrics:
     error: str = ""
 
 
+@dataclass
+class MemoryReadMetrics:
+    """Metrics for a single memory read operation (V3)."""
+
+    timestamp: float
+    latency_ms: float
+    success: bool = True
+
+
 # ---------------------------------------------------------------------------
 # Telemetry
 # ---------------------------------------------------------------------------
@@ -142,6 +151,7 @@ class Telemetry:
         self._detections: Deque[DetectionMetrics] = deque(maxlen=500)
         self._llm_calls: Deque[LLMCallMetrics] = deque(maxlen=200)
         self._state_transitions: Deque[Dict[str, Any]] = deque(maxlen=200)
+        self._memory_reads: Deque[MemoryReadMetrics] = deque(maxlen=1000)
 
         # Counters
         self._frame_count: int = 0
@@ -153,6 +163,9 @@ class Telemetry:
         self._llm_call_count: int = 0
         self._llm_error_count: int = 0
         self._state_transition_count: int = 0
+        self._memory_read_count: int = 0
+        self._memory_read_success: int = 0
+        self._memory_read_latency_total_ms: float = 0.0
 
         # Current values
         self._current_state: str = "IDLE"
@@ -380,6 +393,71 @@ class Telemetry:
             self._state_transition_count += 1
             self._current_state = to_state
 
+    def record_memory_read(self, success: bool = True) -> None:
+        """Record that a memory read operation completed (V3).
+
+        Args:
+            success: Whether the read was successful.
+        """
+        with self._lock:
+            self._memory_read_count += 1
+            if success:
+                self._memory_read_success += 1
+
+    def record_memory_latency(self, latency_ms: float) -> None:
+        """Record the latency of a memory read operation (V3).
+
+        Args:
+            latency_ms: Time taken for the memory read in milliseconds.
+        """
+        now = time.time()
+        metric = MemoryReadMetrics(
+            timestamp=now,
+            latency_ms=latency_ms,
+        )
+        with self._lock:
+            self._memory_reads.append(metric)
+            self._memory_read_latency_total_ms += latency_ms
+
+    @property
+    def uptime_seconds(self) -> float:
+        """Return the elapsed uptime in seconds."""
+        return time.time() - self._start_time
+
+    @property
+    def total_frames(self) -> int:
+        """Return the total number of frames processed."""
+        return self._frame_count
+
+    def on_frame(
+        self,
+        frame_time_ms: float,
+        state: str,
+        decision_source: str,
+        decision_latency_ms: float,
+    ) -> None:
+        """V3 convenience wrapper for per-frame telemetry update.
+
+        Args:
+            frame_time_ms: Time taken for the frame.
+            state: Current state-machine state.
+            decision_source: Source of the decision (fsm, llm, router).
+            decision_latency_ms: Time taken to make the decision.
+        """
+        self.record_frame(
+            frame_time_ms=frame_time_ms,
+            fps=1000.0 / max(frame_time_ms, 0.001),
+            state=state,
+        )
+
+    def write_status_json(self) -> None:
+        """Public wrapper to write status.json immediately."""
+        self._write_status_json(force=True)
+
+    def write_csv_log(self) -> None:
+        """Public wrapper to write a CSV row immediately."""
+        self._write_csv_row()
+
     def update_health_energy(
         self,
         health_pct: float,
@@ -464,6 +542,19 @@ class Telemetry:
                 if recent_llm_calls else 0.0
             )
 
+            # Memory read stats (V3)
+            recent_memory_reads = [
+                m for m in self._memory_reads if m.timestamp >= cutoff
+            ]
+            avg_memory_latency = (
+                sum(m.latency_ms for m in recent_memory_reads)
+                / len(recent_memory_reads)
+                if recent_memory_reads else 0.0
+            )
+            memory_success_rate = (
+                self._memory_read_success / max(self._memory_read_count, 1)
+            )
+
             # Recent decisions (last 10)
             recent_decisions = [
                 {
@@ -518,7 +609,14 @@ class Telemetry:
                     "energy_pct": round(self._current_energy_pct, 2),
                     "location": self._current_location,
                 },
-                # Vision
+                # Memory (V3)
+                "memory": {
+                    "read_latency_ms": round(avg_memory_latency, 2),
+                    "read_count": self._memory_read_count,
+                    "read_success": self._memory_read_success,
+                    "success_rate": round(memory_success_rate, 4),
+                },
+                # Vision (deprecated in V3, kept for compatibility)
                 "vision": {
                     "ocr_accuracy": round(ocr_accuracy, 3),
                     "ocr_total_reads": self._ocr_total_count,

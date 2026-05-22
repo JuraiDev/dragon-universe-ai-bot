@@ -1,5 +1,5 @@
 """
-Shared test fixtures for the DU AI Automation System test suite.
+Shared test fixtures for the DU AI Automation System V3 test suite.
 
 All fixtures are designed to be fast, isolated, and require no external
 dependencies (no game window, no API keys, no real hardware).
@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import MagicMock
 
-import numpy as np
 import pytest
 
 
@@ -61,10 +60,9 @@ def sample_config_dict() -> Dict[str, Any]:
             "default_server_ip": "",
             "default_server_port": 5000,
         },
-        "vision": {
-            "capture_backend": "bettercam",
-            "use_gpu_for_ocr": True,
-            "templates_dir": "assets/templates",
+        "memory": {
+            "process_name": "dreamseeker.exe",
+            "calibration_file": "offsets.json",
         },
         "brain": {
             "llm_strategy_interval_seconds": 5,
@@ -92,6 +90,9 @@ detection_thresholds:
 game_window_title: "Dragon Universe"
 training_preference: "auto"
 emergency_stop_key: "f12"
+memory:
+  process_name: "dreamseeker.exe"
+  calibration_file: "offsets.json"
 """
 
 
@@ -104,48 +105,64 @@ def config_file(tmp_path: Path, sample_config_yaml: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Vision / frame fixtures
+# Memory reader fixtures
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
-def mock_frame_small() -> np.ndarray:
-    """Return a small synthetic BGR frame (100x100x3) for testing."""
-    rng = np.random.default_rng(seed=42)
-    return rng.integers(0, 256, size=(100, 100, 3), dtype=np.uint8)
+def mock_process_scanner() -> MagicMock:
+    """Return a mock ProcessScanner for testing."""
+    scanner = MagicMock()
+    scanner.find_process.return_value = 12345
+    scanner.open_process.return_value = 0xABC
+    scanner.read_int32.return_value = 850
+    scanner.read_float.return_value = 100.0
+    scanner.read_string.return_value = "Earth"
+    scanner.read_memory.return_value = b"\x52\x03\x00\x00"  # 850 as int32
+    scanner.get_module_base.return_value = 0x400000
+    return scanner
 
 
 @pytest.fixture
-def mock_frame_large() -> np.ndarray:
-    """Return a larger synthetic BGR frame (720x1280x3) for testing."""
-    rng = np.random.default_rng(seed=123)
-    return rng.integers(0, 256, size=(720, 1280, 3), dtype=np.uint8)
-
-
-@pytest.fixture
-def mock_frame_grayscale() -> np.ndarray:
-    """Return a synthetic grayscale frame (200x200)."""
-    rng = np.random.default_rng(seed=77)
-    return rng.integers(0, 256, size=(200, 200), dtype=np.uint8)
-
-
-@pytest.fixture
-def mock_template() -> np.ndarray:
-    """Return a synthetic template image (32x32 grayscale)."""
-    # Create a high-contrast pattern so template matching can find it
-    template = np.zeros((32, 32), dtype=np.uint8)
-    template[8:24, 8:24] = 255  # white square on black background
-    return template
-
-
-@pytest.fixture
-def mock_frame_with_match(mock_template: np.ndarray) -> np.ndarray:
-    """Return a frame that definitely contains the template pattern."""
-    # Create a dark frame and embed the template pattern at (50, 50)
-    frame = np.zeros((200, 200), dtype=np.uint8)
-    th, tw = mock_template.shape
-    frame[50 : 50 + th, 50 : 50 + tw] = mock_template
-    return frame
+def mock_state_extractor(mock_process_scanner: MagicMock) -> MagicMock:
+    """Return a mock StateExtractor that returns a known player state."""
+    extractor = MagicMock()
+    extractor.is_calibrated.return_value = True
+    extractor.get_player_state.return_value = {
+        "health": (850, 1000),
+        "ki": (420, 500),
+        "bp": 2500000,
+        "tier": 15,
+        "stats": {"str": 500, "dex": 450, "con": 480, "int": 300},
+        "location": "Earth",
+        "in_combat": True,
+        "flying": False,
+        "menu_open": False,
+        "nearby_entities": [
+            {"name": "Goblin", "type": "enemy", "distance": 5.0},
+            {"name": "Trainer", "type": "npc", "distance": 10.0},
+        ],
+        "chat_messages": ["Welcome!", "Player2: hello"],
+    }
+    extractor.get_health.return_value = (850, 1000)
+    extractor.get_ki.return_value = (420, 500)
+    extractor.get_bp.return_value = 2500000
+    extractor.get_tier.return_value = 15
+    extractor.get_stats.return_value = {"str": 500, "dex": 450, "con": 480, "int": 300}
+    extractor.get_location.return_value = {"name": "Earth", "x": 100, "y": 200}
+    extractor.is_in_combat.return_value = True
+    extractor.is_flying.return_value = False
+    extractor.is_menu_open.return_value = False
+    extractor.get_nearby_entities.return_value = [
+        {"name": "Goblin", "type": "enemy", "distance": 5.0},
+    ]
+    extractor.get_chat_messages.return_value = ["Welcome!"]
+    extractor.load_calibration.return_value = True
+    extractor.calibrate.return_value = MagicMock(
+        total=10, found=9, failed=["one_thing"],
+        success_rate=0.9, details={"health": True, "ki": True},
+    )
+    return extractor
 
 
 # ---------------------------------------------------------------------------
@@ -319,13 +336,8 @@ def mock_win32gui(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     mock_gui.IsIconic = MagicMock(return_value=False)
     mock_gui.SetForegroundWindow = MagicMock()
     mock_gui.ShowWindow = MagicMock()
-    mock_gui.GetForegroundWindow = MagicMock(return_value=12345)
-    mock_gui.GetCursorPos = MagicMock(return_value=(500, 400))
 
     mock_con.SW_RESTORE = 9
-    mock_con.VK_F12 = 0x7B
-
-    mock_api.GetAsyncKeyState = MagicMock(return_value=0)
 
     monkeypatch.setattr("input.controller.win32gui", mock_gui)
     monkeypatch.setattr("input.controller.win32con", mock_con)
@@ -333,29 +345,3 @@ def mock_win32gui(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr("input.controller._HAS_WIN32", True)
 
     return mock_gui
-
-
-@pytest.fixture
-def mock_anthropic_response() -> MagicMock:
-    """Return a mock Anthropic API response."""
-    mock = MagicMock()
-    mock.content = [MagicMock(text=(
-        "ACTION: train\n"
-        "TARGET: Time Chamber\n"
-        "PRIORITY: 5\n"
-        "REASONING: Health is high, optimal training location available."
-    ))]
-    return mock
-
-
-@pytest.fixture
-def mock_openai_response() -> MagicMock:
-    """Return a mock OpenAI API response."""
-    mock = MagicMock()
-    mock.choices = [MagicMock(message=MagicMock(content=(
-        "ACTION: combat\n"
-        "TARGET: DarkGoku\n"
-        "PRIORITY: 8\n"
-        "REASONING: Enemy detected at close range, engage in combat."
-    )))]
-    return mock

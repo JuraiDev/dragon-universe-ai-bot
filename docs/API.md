@@ -1,11 +1,11 @@
 # API Reference
 
-> Complete module API reference for the Dragon Universe AI Bot.
+> Complete module API reference for the Dragon Universe AI Bot V3.
 
 ## Table of Contents
 
 - [Core Module](#core-module)
-- [Vision Module](#vision-module)
+- [Memory Module](#memory-module)
 - [Brain Module](#brain-module)
 - [Knowledge Module](#knowledge-module)
 - [Input Module](#input-module)
@@ -27,6 +27,12 @@ from core.orchestrator import DUOrchestrator
 # Initialize with default config
 orchestrator = DUOrchestrator(config_path="config.yaml")
 
+# Initialize with calibration file (V3)
+orchestrator = DUOrchestrator(
+    config_path="config.yaml",
+    calibration_path="offsets.json",
+)
+
 # Start the main loop (blocks until interrupted)
 orchestrator.start()
 
@@ -38,11 +44,24 @@ status = orchestrator.get_status()
 print(status)
 ```
 
-#### `DUOrchestrator(config_path: str = "config.yaml")`
+#### `DUOrchestrator(config_path, dashboard, calibration_path)`
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `config_path` | `str` | `"config.yaml"` | Path to YAML configuration file |
+| `dashboard` | `bool` | `False` | Auto-launch Streamlit dashboard |
+| `calibration_path` | `str \| None` | `None` | Path to saved calibration JSON |
+
+**V3 Startup Sequence:**
+
+1. Load configuration
+2. Setup logging
+3. Initialize telemetry & plugins
+4. Initialize input controller
+5. Initialize server intel
+6. **Initialize memory reader** (find process, open handle, load calibration)
+7. Initialize brain modules (GameState, StateMachine, LLM)
+8. Initialize decision router
 
 **Attributes:**
 
@@ -52,12 +71,13 @@ print(status)
 | `logger` | `logging.Logger` | Structured logger |
 | `input_controller` | `InputController` | Human-like input handler |
 | `server_querier` | `TopicQuerier` | BYOND server intelligence |
-| `screen_capture` | `ScreenCapture` | Screen capture (initialized externally) |
-| `template_matcher` | `TemplateMatcher` | Template matching (initialized externally) |
-| `ocr_reader` | `OCRReader` | OCR text reader (initialized externally) |
-| `game_state` | `GameState` | Current game state (initialized externally) |
-| `state_machine` | `GameStateMachine` | Finite state machine (initialized externally) |
-| `llm_strategist` | `LLMStrategist` | LLM advisor (initialized externally) |
+| `process_scanner` | `ProcessScanner` | Windows process memory reader (V3) |
+| `state_extractor` | `StateExtractor` | Game state from memory (V3) |
+| `chain_resolver` | `ChainResolver` | Pointer chain batch resolver (V3) |
+| `game_state` | `GameState` | Current game state |
+| `state_machine` | `GameStateMachine` | Finite state machine |
+| `llm_strategist` | `LLMStrategist` | LLM advisor |
+| `decision_router` | `DecisionRouter` | Combines FSM + LLM decisions |
 
 **Methods:**
 
@@ -92,34 +112,6 @@ cfg.set("api_keys.anthropic", "sk-ant-...")
 full = cfg.to_dict()
 ```
 
-#### `Config(config_path: str = "config.yaml")`
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `config_path` | `str` | `"config.yaml"` | Path to YAML configuration file |
-
-**Key Properties:**
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `fps` | `int` | Target frames per second |
-| `llm_model` | `str` | LLM model identifier |
-| `human_likeness` | `str` | Randomization level (`low`/`medium`/`high`) |
-| `game_window_title` | `str` | Window title substring for detection |
-| `emergency_stop_key` | `str` | Emergency stop key name |
-| `afk_timeout_minutes` | `int` | AFK timeout in minutes |
-| `template_threshold` | `float` | Template matching threshold (0.0-1.0) |
-| `ocr_confidence` | `float` | OCR confidence threshold (0.0-1.0) |
-| `training_preference` | `str` | Preferred training method |
-
-**Methods:**
-
-| Method | Parameters | Returns | Description |
-|--------|-----------|---------|-------------|
-| `get(key, default)` | `str`, `Any` | `Any` | Get config value with dot notation |
-| `set(key, value)` | `str`, `Any` | `None` | Set config value with dot notation |
-| `to_dict()` | — | `dict` | Deep copy of full configuration |
-
 ---
 
 ### `core.logger` — setup_logging, get_logger
@@ -138,172 +130,217 @@ logger = setup_logging(
 )
 
 # Get child logger
-mod_logger = get_logger("vision.capture")
-mod_logger.info("Capture started")
+mod_logger = get_logger("memory.scanner")
+mod_logger.info("Process opened")
 ```
-
-#### `setup_logging(log_dir, level, max_log_files, console)`
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `log_dir` | `str` | `"logs"` | Directory for log files |
-| `level` | `str` | `"INFO"` | Logging level |
-| `max_log_files` | `int` | `10` | Maximum log files to retain |
-| `console` | `bool` | `True` | Also log to stdout |
 
 ---
 
-## Vision Module
+### `core.telemetry` — Telemetry
 
-### `vision.capture` — ScreenCapture
+Performance tracking and status export.
 
 ```python
-from vision import ScreenCapture
+from core.telemetry import Telemetry
 
-cap = ScreenCapture(target_fps=30)
-cap.start()
+telemetry = Telemetry(
+    ring_capacity=1000,
+    status_json_path="status.json",
+    csv_log_path="metrics.csv",
+    auto_export_interval_s=1.0,
+)
 
-# Get latest frame
-frame = cap.get_latest_frame()  # BGR numpy array or None
-
-# Auto-detect game window
-region = cap.get_game_window_region()  # (x, y, w, h) or None
-
-# Check status
-print(cap.is_running)  # bool
-print(cap.backend)     # "bettercam", "mss", or "none"
-
-cap.stop()
-
-# Context manager
-with ScreenCapture(target_fps=30) as cap:
-    frame = cap.get_latest_frame()
+telemetry.on_frame(frame_time_ms=2.5, state="COMBAT",
+                   decision_source="llm", decision_latency_ms=150)
+telemetry.record_memory_read()
+telemetry.record_memory_latency(1.2)
+telemetry.record_state_transition("IDLE", "COMBAT")
+telemetry.record_decision({"action": "combat", "priority": 8})
 ```
 
-**Constructor:** `ScreenCapture(target_fps=30, region=None)`
+---
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `target_fps` | `int` | `30` | Desired capture framerate |
-| `region` | `tuple` | `None` | Manual capture region `(x, y, w, h)` |
+## Memory Module
+
+### `memory.process_scanner` — ProcessScanner
+
+```python
+from memory.process_scanner import ProcessScanner
+
+scanner = ProcessScanner()
+
+# Find the BYOND process
+pid = scanner.find_process("dreamseeker.exe")  # int or None
+
+# Open for memory reading
+handle = scanner.open_process(pid)  # int or None
+
+# Read typed values
+health = scanner.read_int32(address)       # int or None
+pos_x = scanner.read_float(address)        # float or None
+location = scanner.read_string(address)    # str or None
+raw = scanner.read_memory(address, 16)     # bytes or None
+
+# Get module base address
+base = scanner.get_module_base("dreamseeker.exe")  # int or None
+
+# Clean up
+scanner.close_process(handle)
+```
+
+**Constructor:** `ProcessScanner()`
+
+**Methods:**
+
+| Method | Parameters | Returns | Description |
+|--------|-----------|---------|-------------|
+| `find_process(name)` | `str` | `int \| None` | Find process by name, return PID |
+| `open_process(pid)` | `int` | `int \| None` | Open process handle for memory access |
+| `close_process(handle)` | `int` | `None` | Close process handle |
+| `read_memory(address, size)` | `int, int` | `bytes \| None` | Read raw bytes from memory |
+| `read_int32(address)` | `int` | `int \| None` | Read 32-bit signed integer |
+| `read_float(address)` | `int` | `float \| None` | Read 32-bit float |
+| `read_string(address, max_length)` | `int, int` | `str \| None` | Read null-terminated string |
+| `get_module_base(module_name)` | `str` | `int \| None` | Get module base address |
+
+---
+
+### `memory.pointer_chain` — PointerChain, ChainResolver
+
+```python
+from memory.pointer_chain import PointerChain, ChainResolver
+
+# Define a pointer chain
+health_chain = PointerChain(
+    name="health_current",
+    description="Current player health",
+    base_module="dreamseeker.exe",
+    base_offset=0x1A2B3C,
+    offsets=[0x10, 0x20, 0x8],
+    value_type="int32",
+)
+
+# Resolve to final address
+address = health_chain.resolve(process_scanner)  # int or None
+
+# Read typed value
+value = health_chain.read(process_scanner)  # typed value or None
+
+# Batch resolve
+resolver = ChainResolver(process_scanner)
+resolver.register(health_chain)
+resolver.register(ki_chain)
+resolver.register(bp_chain)
+results = resolver.resolve_all()  # {"health_current": 850, ...}
+
+# Resolve single
+bp = resolver.resolve("bp")  # typed value or None
+```
+
+**PointerChain constructor:** `PointerChain(name, description, base_module, base_offset, offsets, value_type)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `name` | `str` | Unique identifier for this chain |
+| `description` | `str` | Human-readable description |
+| `base_module` | `str` | Module name (e.g., "dreamseeker.exe") |
+| `base_offset` | `int` | Offset from module base |
+| `offsets` | `list[int]` | List of dereference offsets |
+| `value_type` | `str` | `"int32"`, `"float"`, or `"string"` |
+
+**ChainResolver methods:**
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `register(chain)` | `None` | Register a PointerChain |
+| `resolve_all()` | `dict[str, any]` | Resolve and read all registered chains |
+| `resolve(name)` | `any` | Resolve and read a single chain by name |
+
+---
+
+### `memory.signature_scanner` — SignatureScanner
+
+```python
+from memory.signature_scanner import SignatureScanner
+
+scanner = SignatureScanner(process_scanner)
+
+# Scan for a byte pattern (mask format: ?? = wildcard)
+addresses = scanner.scan("48 8B ?? ?? 89 ?? ?? E8", module="dreamseeker.exe")
+
+# Find unique match
+addr = scanner.scan_unique("89 ?? ?? ?? ?? ?? 8B 05", module="dreamseeker.exe")
+```
+
+**Constructor:** `SignatureScanner(process: ProcessScanner)`
 
 **Methods:**
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `start()` | `None` | Start background capture thread |
-| `stop()` | `None` | Stop capture and release resources |
-| `get_latest_frame()` | `np.ndarray | None` | Latest BGR frame `(H, W, 3)` |
-| `get_game_window_region()` | `tuple | None` | Auto-detected window bounds |
+| `scan(pattern, module)` | `list[int]` | Find all matches for a byte pattern |
+| `scan_unique(pattern, module)` | `int \| None` | Find single unique match |
 
 ---
 
-### `vision.matcher` — TemplateMatcher, MatchResult
+### `memory.state_extractor` — StateExtractor, CalibrationResult
 
 ```python
-from vision import TemplateMatcher, MatchResult
+from memory.state_extractor import StateExtractor, CalibrationResult
 
-matcher = TemplateMatcher("assets/templates")
-matcher.load_default_templates()
+extractor = StateExtractor(process=process_scanner, config=None)
 
-# Find all matches
-results: list[MatchResult] = matcher.find("health_bar", frame, threshold=0.8)
-for r in results:
-    print(f"Found at ({r.x}, {r.y}) with confidence {r.confidence}")
+# Auto-calibrate (find all offsets)
+result = extractor.calibrate()
+print(f"Found {result.found}/{result.total} offsets")
+print(f"Failed: {result.failed}")
+print(f"Success rate: {result.success_rate:.0%}")
 
-# Find best single match
-best: MatchResult | None = matcher.find_single("enemy_indicator", frame)
+# Save/load calibration
+extractor.save_calibration("offsets.json")
+extractor.load_calibration("offsets.json")
 
-# Multi-scale matching (for different resolutions)
-results = matcher.find_scaled("menu_button", frame,
-                               scales=(0.8, 0.9, 1.0, 1.1, 1.2))
-
-# Load custom template
-matcher.load_template("my_ui", path="custom.png", region=(0, 0, 400, 300))
-
-# Check loaded templates
-print(matcher.loaded_templates)  # ["health_bar", "energy_bar", ...]
-print(matcher.has_template("health_bar"))  # True
+# Check calibration status
+if extractor.is_calibrated():
+    state = extractor.get_player_state()  # Full state dict
+    health = extractor.get_health()       # (current, max) or None
+    ki = extractor.get_ki()               # (current, max) or None
+    bp = extractor.get_bp()               # int or None
+    tier = extractor.get_tier()           # int or None
 ```
 
-**Constructor:** `TemplateMatcher(templates_dir="assets/templates")`
-
-**MatchResult** (named tuple):
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `x` | `int` | Top-left X coordinate |
-| `y` | `int` | Top-left Y coordinate |
-| `w` | `int` | Width of matched region |
-| `h` | `int` | Height of matched region |
-| `confidence` | `float` | Match score (0.0-1.0) |
-| `center` | `tuple[int, int]` | Center point `(cx, cy)` |
+**StateExtractor constructor:** `StateExtractor(process, config=None)`
 
 **Methods:**
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `load_template(name, path, region)` | `bool` | Load a template image |
-| `load_default_templates()` | `int` | Load all default templates |
-| `has_template(name)` | `bool` | Check if template is loaded |
-| `find(name, frame, threshold)` | `list[MatchResult]` | Find all occurrences |
-| `find_single(name, frame, threshold)` | `MatchResult | None` | Find best match |
-| `find_scaled(name, frame, scales, threshold)` | `list[MatchResult]` | Multi-scale search |
+| `calibrate()` | `CalibrationResult` | Auto-find all memory offsets |
+| `is_calibrated()` | `bool` | Whether calibration is loaded |
+| `load_calibration(path)` | `bool` | Load offsets from JSON file |
+| `save_calibration(path)` | `None` | Save offsets to JSON file |
+| `get_player_state()` | `dict` | Complete player state from memory |
+| `get_health()` | `tuple \| None` | (current_hp, max_hp) |
+| `get_ki()` | `tuple \| None` | (current_ki, max_ki) |
+| `get_bp()` | `int \| None` | Battle power |
+| `get_tier()` | `int \| None` | Player tier |
+| `get_stats()` | `dict \| None` | All stat values |
+| `get_location()` | `dict \| None` | Location dict |
+| `is_in_combat()` | `bool` | Combat flag |
+| `get_nearby_entities()` | `list[dict]` | Nearby entities list |
+| `get_chat_messages(count)` | `list[str]` | Recent chat messages |
+| `is_menu_open()` | `bool` | Menu open flag |
+| `is_flying()` | `bool` | Flying flag |
 
----
+**CalibrationResult:**
 
-### `vision.ocr_reader` — OCRReader
-
-```python
-from vision import OCRReader
-
-ocr = OCRReader(use_gpu=True, lang="en")
-
-# Read health
-health = ocr.read_health(frame)        # (current, max) or None
-
-# Read energy
-energy = ocr.read_energy(frame)        # (current, max) or None
-
-# Read chat
-chat_lines = ocr.read_chat(frame)      # ["message1", "message2"]
-
-# Read nearby names
-names = ocr.read_nearby_names(frame)   # ["Player1", "NPC_Guard"]
-
-# Generic region OCR
-text = ocr.read_region(frame, x=20, y=20, w=250, h=40)
-
-# Check readiness
-print(ocr.is_ready())  # True if PaddleOCR initialized
-```
-
-**Constructor:** `OCRReader(use_gpu=True, lang="en")`
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `use_gpu` | `bool` | `True` | Request GPU acceleration (falls back to CPU) |
-| `lang` | `str` | `"en"` | Recognition language |
-
-**Default Regions** (configurable per-resolution):
-
-| Region | Default `(x, y, w, h)` | Purpose |
-|--------|------------------------|---------|
-| Health | `(20, 20, 250, 40)` | Health bar text |
-| Energy | `(20, 65, 250, 40)` | Energy/ki bar text |
-| Chat | `(20, 600, 500, 160)` | Chat box messages |
-| Nearby | `(1100, 50, 200, 500)` | Nearby player/NPC list |
-
-**Methods:**
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `read_region(frame, x, y, w, h)` | `str` | OCR on a specific region |
-| `read_health(frame, region)` | `tuple | None` | Parse health values |
-| `read_energy(frame, region)` | `tuple | None` | Parse energy values |
-| `read_chat(frame, region)` | `list[str]` | Read chat messages |
-| `read_nearby_names(frame, region)` | `list[str]` | Read nearby entity names |
-| `is_ready()` | `bool` | Whether OCR engine is initialized |
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `total` | `int` | Total pointer chains attempted |
+| `found` | `int` | Successfully resolved |
+| `failed` | `list[str]` | Names of failed chains |
+| `details` | `dict[str, bool]` | Per-chain results |
+| `success_rate` | `float` | `found / total` |
 
 ---
 
@@ -325,462 +362,89 @@ gs = GameState(
     combat_active=True,
 )
 
-# Update from vision
-gs.update_from_vision(
+# V3: Update from memory-extracted state
+gs.update_from_memory(
     health=(800, 1000),
     energy=(350, 500),
-    entities=[
+    bp=2_600_000,
+    tier=15,
+    location="Earth",
+    combat_active=True,
+    nearby_entities=[
         Entity(name="Goblin", type_="enemy", distance=5.0, health_pct=0.6),
-        Entity(name="Player2", type_="player", distance=12.0),
     ],
-    combat=True,
 )
-
-# Access computed properties
-print(gs.health_pct)        # 0.8
-print(gs.energy_pct)        # 0.7
-print(gs.is_alive)          # True
-print(gs.strongest_nearby_enemy)  # Entity("Goblin", ...)
-
-# Serialize for logging (excludes large frame)
-data = gs.to_dict()
 ```
-
-#### `GameState` dataclass
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `timestamp` | `float` | `time.time()` | State snapshot time |
-| `screen` | `np.ndarray` | Zeros | Latest BGR frame |
-| `health` | `tuple[int, int]` | `(100, 100)` | `(current, max)` health |
-| `energy` | `tuple[int, int]` | `(100, 100)` | `(current, max)` energy |
-| `location` | `str` | `"Unknown"` | Inferred location name |
-| `nearby_entities` | `list[Entity]` | `[]` | Detected players, NPCs, enemies |
-| `chat_messages` | `list[str]` | `[]` | Recent chat lines |
-| `current_transform` | `str` | `""` | Active transformation name |
-| `current_state` | `str` | `"IDLE"` | FSM state name |
-| `tier` | `int` | `1` | Current tier (1-50+) |
-| `bp` | `int` | `0` | Battle power |
-| `race` | `str` | `"Unknown"` | Player race |
-| `combat_active` | `bool` | `False` | In combat? |
-| `in_menu` | `bool` | `False` | Menu open? |
-| `is_flying` | `bool` | `False` | Flying? |
-
-#### `Entity` dataclass
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | `str` | required | Display name |
-| `type_` | `str` | required | `"player"`, `"npc"`, or `"enemy"` |
-| `distance` | `float` | required | Distance in tiles/pixels |
-| `health_pct` | `float | None` | `None` | Health fraction (0.0-1.0) |
-| `x` | `int` | `0` | Screen X coordinate |
-| `y` | `int` | `0` | Screen Y coordinate |
-
-#### `CombatDecision` dataclass
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `action` | `str` | `"idle"` | Combat verb |
-| `target` | `str` | `""` | Target name/ID |
-| `abilities` | `list[str]` | `[]` | Ordered ability list |
-| `priority` | `int` | `1` | Urgency (1-10) |
-
-#### `Action` dataclass
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `type_` | `str` | required | Action category |
-| `params` | `dict[str, Any]` | `{}` | Keyword arguments |
-| `timestamp` | `float` | `time.time()` | Creation time |
-
----
-
-### `brain.state_machine` — GameStateMachine
-
-```python
-from brain import GameStateMachine
-
-fsm = GameStateMachine()
-
-# Update every frame with current game state
-current_state = fsm.update(game_state)
-print(current_state)  # "IDLE", "COMBAT", "FLEEING", etc.
-
-# Get the action for current state
-action = fsm.get_priority_action()
-print(action.type_)   # "idle", "move", "combat", "train", ...
-
-# Get combat evaluation
-combat = fsm.get_combat_decision()
-print(combat.action)  # "attack", "defend", "flee"
-
-# Check time in current state
-seconds = fsm.get_time_in_state()
-```
-
-**Methods:**
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `update(game_state)` | `str` | Evaluate transitions, return current state |
-| `get_priority_action()` | `Action` | Highest-priority action for current state |
-| `get_combat_decision()` | `CombatDecision` | Structured combat evaluation |
-| `get_time_in_state()` | `float` | Seconds since entering current state |
-| `current_state` (property) | `str` | Current state name |
-
----
-
-### `brain.llm_agent` — LLMStrategist, StrategyDecision
-
-```python
-from brain import LLMStrategist, StrategyDecision
-
-# Initialize with API key
-strategist = LLMStrategist(
-    api_key="sk-ant-your-key",      # Or set ANTHROPIC_API_KEY env var
-    model="claude-sonnet-4-20250514",
-    fallback_model="gpt-4o",
-    cache_ttl=15.0,                  # Cache decisions for 15 seconds
-)
-
-# Get strategy (non-blocking, returns cached result immediately)
-decision = strategist.get_strategy(game_state, history=[])
-print(decision.action)      # "train", "combat", "explore", "flee"
-print(decision.target)      # Specific target/location
-print(decision.reasoning)   # Human-readable explanation
-print(decision.priority)    # 1-10 urgency
-
-# Convert to Action
-action = decision.to_action()
-
-# Fast rule-based checks (no LLM call)
-should_transform = strategist.should_transform(game_state)
-training = strategist.choose_training_target(game_state)
-combat = strategist.evaluate_combat(game_state)
-
-# Cache management
-strategist.clear_cache()
-stats = strategist.get_cache_stats()  # {"size": 5, "max_age_seconds": 15}
-```
-
-**Constructor:** `LLMStrategist(api_key, model, fallback_model, cache_ttl)`
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `api_key` | `str | None` | `None` | API key (or use env var) |
-| `model` | `str` | `"claude-sonnet-4-20250514"` | Primary LLM |
-| `fallback_model` | `str` | `"gpt-4o"` | Fallback LLM |
-| `cache_ttl` | `float | None` | `15.0` | Cache time-to-live (seconds) |
-
-**Methods:**
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `get_strategy(gs, history)` | `StrategyDecision` | Get strategic decision (cached/async) |
-| `should_transform(gs)` | `bool` | Fast rule-based transform check |
-| `choose_training_target(gs)` | `str` | Recommend training activity |
-| `evaluate_combat(gs)` | `CombatDecision` | Rule-based combat evaluation |
-| `clear_cache()` | `None` | Clear decision cache |
-| `get_cache_stats()` | `dict` | Cache statistics |
-
----
-
-## Knowledge Module
-
-### `knowledge.game_db` — GameDatabase
-
-```python
-from knowledge import GameDatabase
-
-# Race data
-race = GameDatabase.get_race_data("Saiyan")
-print(race["bp_mod"])           # 2.0
-print(race["forms"])             # ["SSJ", "SSJ2", "SSJ3", ...]
-
-# Optimal build
-build = GameDatabase.get_optimal_build("Saiyan")
-print(build["stats"])            # ["Str", "Dur", "Speed", ...]
-print(build["play_style"])       # "Melee burst with transformations"
-
-# Transformations
-forms = GameDatabase.get_transformation_priority("Saiyan", bp=1000000)
-
-# Training efficiency
-eff = GameDatabase.get_training_efficiency("leech", player_bp=1000, target_bp=3000)
-print(eff)  # ~5.0 (optimal ratio)
-
-# Best training method
-method = GameDatabase.get_optimal_training_method(
-    bp=500000, tier=15, available_methods=["leech", "time_chamber", "train"]
-)
-print(method)  # "leech"
-
-# Damage calculation
-dmg = GameDatabase.get_damage_formula(
-    strength=20, force=15, tier=15,
-    target_def=10, target_res=8, attack_type="melee"
-)
-
-# Ascension cost
-cost = GameDatabase.get_ascension_cost(bp_mod=2.0)  # 1_600_000
-
-# List all races
-print(GameDatabase.list_races())  # ["Saiyan", "Majin", "Demi-God", ...]
-
-# Form multiplier
-mult = GameDatabase.get_form_bp_multiplier("Saiyan", "SSJ")  # 50.0
-```
-
----
-
-### `knowledge.strategies` — StrategyLibrary
-
-```python
-from knowledge import StrategyLibrary
-
-# Leveling strategy
-actions = StrategyLibrary.get_leveling_strategy(
-    current_tier=15, race="Saiyan", play_style="efficient"
-)
-
-# Combat rotation
-rotation = StrategyLibrary.get_combat_rotation(
-    race="Saiyan", form="SSJ2", opponent_type="pvp"
-)
-print(rotation)  # ["target_lock", "dodge", "heavy_attack", ...]
-
-# Build order
-build = StrategyLibrary.get_build_order(race="Majin", goal="pve")
-
-# Next tier target
-info = StrategyLibrary.get_next_tier_target(current_tier=25)
-print(info["focus_activity"])  # "shadow_spar / meditation"
-print(info["estimated_time"])  # "3-4 hours"
-
-# Should ascend?
-should = StrategyLibrary.should_ascend(race="Saiyan", bp=2000000, tier=42)
-```
-
----
-
-## Input Module
-
-### `input.controller` — InputController, DU_KEYS
-
-```python
-from input import InputController, DU_KEYS
-
-ctrl = InputController(
-    randomize=True,          # Human-like randomization
-    safety_check=True,       # Verify window before input
-    window_title="Dragon Universe",
-)
-
-# Focus game window
-ctrl.focus_game_window()
-
-# Movement
-ctrl.move_direction("up", duration_ms=500)
-ctrl.move_direction("left")
-
-# Skills
-ctrl.use_skill(1)    # Press F1
-ctrl.use_skill(5)    # Press F5
-
-# Transform and power up
-ctrl.transform()
-ctrl.power_up()
-
-# Command input
-ctrl.send_command("say Hello World")
-
-# Mouse
-ctrl.move_mouse(500, 300, duration=0.3)
-ctrl.click(400, 250)
-
-# Keyboard
-ctrl.press_key("enter")
-ctrl.press_combo(["ctrl", "c"])
-ctrl.type_text("Hello!")
-
-# Safety
-print(ctrl.is_emergency_stopped())  # False
-ctrl.reset()                         # Release all keys
-```
-
-**Constructor:** `InputController(randomize, safety_check, window_title)`
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `randomize` | `bool` | `True` | Enable human-like timing randomization |
-| `safety_check` | `bool` | `True` | Verify target window before sending input |
-| `window_title` | `str | None` | `"Dragon Universe"` | Window title substring |
-
-**DU_KEYS mapping:**
-
-| Key | Value |
-|-----|-------|
-| `up` / `down` / `left` / `right` | `w` / `s` / `a` / `d` |
-| `fly` | `space` |
-| `descend` | `shift` |
-| `interact` | `enter` |
-| `cancel` | `esc` |
-| `target_lock` | `tab` |
-| `skills` | `[f1, f2, ..., f10]` |
-| `transform` | `f` |
-| `power_up` | `p` |
-| `command` | `;` |
-
----
-
-## Server Intel Module
-
-### `server_intel.topic_query` — TopicQuerier, ServerInfo
-
-```python
-from server_intel import TopicQuerier, ServerInfo
-
-querier = TopicQuerier(timeout=5.0)
-
-# Query server status
-status = querier.query_server("192.168.1.100", 5000, query="?status")
-print(status.get("players"))
-
-# Get player list
-players = querier.get_player_list("192.168.1.100", 5000)
-print(players)  # ["Player1", "Player2", ...]
-
-# Discover servers
-servers: list[ServerInfo] = querier.find_du_servers()
-for s in servers:
-    print(f"{s.ip}:{s.port} - {s.title} [{s.players}/{s.max_players}]")
-
-# Monitor popularity
-def on_player_change(count, timestamp):
-    print(f"Players: {count}")
-
-querier.monitor_popularity("192.168.1.100", 5000,
-                            interval=60, callback=on_player_change)
-
-# Stop monitoring
-querier.stop_monitor("192.168.1.100", 5000)
-querier.stop_all_monitors()
-
-# Get history
-history = querier.get_popularity_history("192.168.1.100", 5000)
-for entry in history:
-    print(f"{entry['timestamp']}: {entry['players']} players")
-```
-
-**ServerInfo** (frozen dataclass):
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `ip` | `str` | Server IP address |
-| `port` | `int` | Server port |
-| `title` | `str` | Server title |
-| `players` | `int` | Current player count |
-| `max_players` | `int` | Maximum player slots |
-| `host` | `str` | Host BYOND key |
 
 ---
 
 ## Entry Point
 
-### `du_bot.py` — Main script
+### `du_bot.py`
 
 ```bash
-# Standard usage
+# Run with defaults
 python du_bot.py
 
-# Debug mode (verbose logging)
-python du_bot.py --debug
+# With calibration
+python du_bot.py --calibration offsets.json
+
+# Debug mode
+python du_bot.py --calibration offsets.json --debug
+
+# Rule-based only (no LLM)
+python du_bot.py --calibration offsets.json --no-llm
+
+# With dashboard
+python du_bot.py --calibration offsets.json --dashboard
 
 # Custom config
-python du_bot.py --config my_config.yaml
-
-# Rule-based only (no LLM calls)
-python du_bot.py --no-llm
-
-# Combined
-python du_bot.py --config local.yaml --debug --no-llm
+python du_bot.py --config my_config.yaml --calibration offsets.json
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--config PATH` | Path to YAML config (default: `config.yaml`) |
+| `--config PATH` | YAML configuration file path |
 | `--debug` | Enable debug-level logging |
-| `--no-llm` | Disable LLM strategic decisions (rule-based only) |
+| `--no-llm` | Disable LLM strategist (rule-based only) |
+| `--dashboard` | Auto-launch Streamlit dashboard |
+| `--calibration PATH` | Load saved memory offset calibration |
 
 ---
 
 ## Configuration Reference
 
-Complete `config.yaml` reference:
+### V3 Key Configuration Options
 
 ```yaml
-# === Core Settings ===
-fps: 30                                    # Target FPS (10-60)
-llm_model: "claude-sonnet-4-20250514"      # Primary LLM
-human_likeness: "high"                     # low / medium / high
+# Core
+fps: 30
+llm_model: "claude-sonnet-4-20250514"
+human_likeness: "high"
+training_preference: "auto"
 
-# === Detection Thresholds ===
-detection_thresholds:
-  template: 0.8                            # 0.0 - 1.0
-  ocr_confidence: 0.7                      # 0.0 - 1.0
+# Memory (V3)
+memory:
+  process_name: "dreamseeker.exe"
+  calibration_file: "offsets.json"
 
-# === Game Window ===
-game_window_title: "Dragon Universe"       # Window title substring
-training_preference: "auto"                # auto / leech / time_chamber / shadow_spar
-
-# === Safety ===
-emergency_stop_key: "f12"                  # Key to halt input
-afk_timeout_minutes: 5                     # Auto-pause timeout
-
-# === Key Bindings ===
-key_bindings:
-  up: "w"
-  down: "s"
-  left: "a"
-  right: "d"
-  fly: "space"
-  descend: "shift"
-  interact: "enter"
-  cancel: "esc"
-  target_lock: "tab"
-  skills: ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10"]
-  transform: "f"
-  power_up: "p"
-  command: ";"
-
-# === API Keys ===
-api_keys:
-  anthropic: ""                            # sk-ant-...
-  openai: ""                               # sk-...
-
-# === Server Intel ===
-server_intel:
-  enabled: true
-  monitor_interval_seconds: 60
-  default_server_ip: ""                    # Leave empty for auto-discovery
-  default_server_port: 5000
-
-# === Vision ===
-vision:
-  capture_backend: "bettercam"             # bettercam / mss
-  use_gpu_for_ocr: true                    # GPU -> CPU fallback
-  templates_dir: "assets/templates"
-
-# === Brain ===
+# Brain
 brain:
-  llm_strategy_interval_seconds: 5         # Seconds between LLM calls
-  max_chat_history: 20                     # Chat messages to keep
-  combat_health_threshold: 0.3             # Flee below 30% health
+  llm_strategy_interval_seconds: 5
+  combat_health_threshold: 0.3
 
-# === Logging ===
+# Safety
+emergency_stop_key: "f12"
+afk_timeout_minutes: 5
+
+# API Keys
+api_keys:
+  anthropic: "sk-ant-..."
+  openai: "sk-..."
+
+# Logging
 logging:
-  level: "INFO"                            # DEBUG / INFO / WARNING / ERROR
+  level: "INFO"
   log_dir: "logs"
   max_log_files: 10
 ```

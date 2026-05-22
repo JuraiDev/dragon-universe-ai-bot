@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-DU Bot Dashboard -- Streamlit Real-Time Monitoring
+DU Bot Dashboard V3 -- Streamlit Real-Time Monitoring
 
 A beautiful Streamlit dashboard that connects to a running bot instance
 via the ``status.json`` file written by the telemetry module.
 
 Pages:
-  - Overview: Live status, health/energy, FPS, uptime, decisions/min
-  - Vision Feed: Live screen capture preview with detection overlays
+  - Overview: Live status, health/ki/bp/tier, FPS, uptime, decisions/min
+  - Memory State: All memory values being read with addresses and calibration
   - Game State: All tracked entities, stats, transformations
   - Strategy: Current LLM strategy, recent decisions with reasoning
-  - Performance: FPS graph, decision latency, API call history
+  - Performance: FPS graph, decision latency, memory read history
   - Logs: Real-time log tail with filtering
   - Settings: Adjust thresholds, enable/disable modules
 
@@ -53,6 +53,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 try:
     import pandas as pd
+
     HAS_PANDAS = True
 except ImportError:
     HAS_PANDAS = False
@@ -61,15 +62,10 @@ try:
     import plotly.express as px
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
+
     HAS_PLOTLY = True
 except ImportError:
     HAS_PLOTLY = False
-
-try:
-    import cv2
-    HAS_CV2 = True
-except ImportError:
-    HAS_CV2 = False
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -84,8 +80,8 @@ MAX_LOG_LINES: int = 200
 # Page configuration
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="DU Bot Dashboard",
-    page_icon="🐉",
+    page_title="DU Bot Dashboard V3",
+    page_icon="🧠",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -134,6 +130,16 @@ st.markdown(
         font-size: 1.8rem !important;
         font-weight: 700 !important;
     }
+    .memory-value {
+        font-family: 'Courier New', monospace;
+        font-size: 1.1rem;
+        color: #00FF88;
+    }
+    .memory-address {
+        font-family: 'Courier New', monospace;
+        font-size: 0.9rem;
+        color: #8888FF;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -172,6 +178,8 @@ def load_status(status_file: str = STATUS_FILE) -> Dict[str, Any]:
         "datetime": datetime.now().isoformat(),
         "uptime_seconds": 0,
         "running": False,
+        "version": "3.0.0",
+        "architecture": "memory-based",
         "performance": {
             "current_fps": 0.0,
             "avg_fps_1m": 0.0,
@@ -183,16 +191,21 @@ def load_status(status_file: str = STATUS_FILE) -> Dict[str, Any]:
         "decisions": {"total": 0, "per_minute": 0.0, "recent": []},
         "game_state": {
             "current_state": "OFFLINE",
+            "health": (0, 100),
             "health_pct": 0.0,
+            "energy": (0, 100),
             "energy_pct": 0.0,
+            "bp": 0,
+            "tier": 0,
             "location": "Unknown",
         },
-        "vision": {
-            "ocr_accuracy": 0.0,
-            "ocr_total_reads": 0,
-            "detection_accuracy": 0.0,
-            "detection_total": 0,
-            "recent_detections": {},
+        "memory": {
+            "read_latency_ms": 0.0,
+            "read_count": 0,
+            "read_success": 0,
+            "success_rate": 0.0,
+            "calibration_status": "unknown",
+            "process_found": False,
         },
         "llm": {
             "total_calls": 0,
@@ -268,12 +281,19 @@ def render_sidebar(status: Dict[str, Any]) -> str:
         The name of the selected tab/page.
     """
     with st.sidebar:
-        st.markdown("<div class='main-header'>🐉 DU Bot</div>", unsafe_allow_html=True)
+        st.markdown(
+            "<div class='main-header'>🧠 DU Bot V3</div>",
+            unsafe_allow_html=True,
+        )
         st.markdown("---")
 
         # Connection status
         age = get_status_age(status)
         is_online = status.get("running", False) and age < 10.0
+
+        # Architecture badge
+        arch = status.get("architecture", "memory-based")
+        st.caption(f"Architecture: {arch}")
 
         if is_online:
             st.markdown(
@@ -291,14 +311,27 @@ def render_sidebar(status: Dict[str, Any]) -> str:
 
         st.markdown("---")
 
-        # Health & Energy mini display
+        # Health & Ki mini display
         gs = status.get("game_state", {})
-        health_pct = gs.get("health_pct", 0)
-        energy_pct = gs.get("energy_pct", 0)
+        health = gs.get("health", (0, 100))
+        energy = gs.get("energy", (0, 100))
         current_state = gs.get("current_state", "UNKNOWN")
 
-        st.progress(health_pct, text=f"HP: {health_pct*100:.0f}%")
-        st.progress(energy_pct, text=f"EN: {energy_pct*100:.0f}%")
+        # Calculate percentages
+        health_pct = gs.get("health_pct", 0)
+        energy_pct = gs.get("energy_pct", 0)
+
+        st.progress(health_pct, text=f"HP: {health[0] if health else 0}/{health[1] if health else 0}")
+        st.progress(energy_pct, text=f"KI: {energy[0] if energy else 0}/{energy[1] if energy else 0}")
+
+        # BP and Tier mini display
+        bp = gs.get("bp", 0)
+        tier = gs.get("tier", 0)
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("BP", f"{bp:,}")
+        with col2:
+            st.metric("Tier", tier)
 
         st.markdown(
             f"<p style='text-align:center'><b>State: {current_state}</b></p>",
@@ -311,7 +344,7 @@ def render_sidebar(status: Dict[str, Any]) -> str:
         st.subheader("Navigation")
         pages = [
             "🏠 Overview",
-            "👁️ Vision Feed",
+            "🧠 Memory State",
             "🎮 Game State",
             "🧠 Strategy",
             "📊 Performance",
@@ -331,7 +364,7 @@ def render_sidebar(status: Dict[str, Any]) -> str:
             st.button("⏹️ Stop", use_container_width=True)
 
         st.markdown("---")
-        st.caption("DU AI Bot Dashboard v1.0")
+        st.caption("DU AI Bot Dashboard V3.0")
 
         return selected
 
@@ -348,7 +381,7 @@ def page_overview(status: Dict[str, Any]) -> None:
     decisions = status.get("decisions", {})
     gs = status.get("game_state", {})
     llm = status.get("llm", {})
-    vision = status.get("vision", {})
+    mem = status.get("memory", {})
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
@@ -377,27 +410,32 @@ def page_overview(status: Dict[str, Any]) -> None:
 
     st.markdown("---")
 
-    # Second metrics row
+    # Second metrics row — V3 memory stats
     col1, col2, col3, col4 = st.columns(4)
     with col1:
+        health = gs.get("health", (0, 100))
         st.metric(
             label="Health",
-            value=f"{gs.get('health_pct', 0)*100:.0f}%",
+            value=f"{health[0] if health else 0}/{health[1] if health else 0}",
         )
     with col2:
+        energy = gs.get("energy", (0, 100))
         st.metric(
-            label="Energy",
-            value=f"{gs.get('energy_pct', 0)*100:.0f}%",
+            label="Ki",
+            value=f"{energy[0] if energy else 0}/{energy[1] if energy else 0}",
         )
     with col3:
         st.metric(
-            label="OCR Accuracy",
-            value=f"{vision.get('ocr_accuracy', 0)*100:.1f}%",
+            label="Memory Read Latency",
+            value=f"{mem.get('read_latency_ms', 0):.1f} ms",
+            delta=f"{mem.get('success_rate', 0)*100:.0f}% success",
         )
     with col4:
+        cal_status = mem.get("calibration_status", "unknown")
+        cal_color = "normal" if cal_status == "calibrated" else "off"
         st.metric(
-            label="Detection Accuracy",
-            value=f"{vision.get('detection_accuracy', 0)*100:.1f}%",
+            label="Calibration",
+            value=cal_status.upper(),
         )
 
     st.markdown("---")
@@ -432,49 +470,156 @@ def page_overview(status: Dict[str, Any]) -> None:
     st_autorefresh.text(f"Last updated: {datetime.now().strftime('%H:%M:%S')}")
 
 
-def page_vision_feed(status: Dict[str, Any]) -> None:
-    """Render the Vision Feed page with detection overlays."""
-    st.header("👁️ Vision Feed")
+def page_memory_state(status: Dict[str, Any]) -> None:
+    """Render the Memory State page with all memory-extracted values."""
+    st.header("🧠 Memory State")
 
-    col1, col2 = st.columns([3, 1])
+    gs = status.get("game_state", {})
+    mem = status.get("memory", {})
 
+    # Calibration status banner
+    cal_status = mem.get("calibration_status", "unknown")
+    if cal_status == "calibrated":
+        st.success("✅ Calibration loaded — memory offsets active")
+    elif cal_status == "uncalibrated":
+        st.warning(
+            "⚠️ Not calibrated. Run `python tools/find_offsets.py` then "
+            "restart with `--calibration offsets.json`"
+        )
+    else:
+        st.info("ℹ️ Calibration status unknown — bot may be starting up")
+
+    st.markdown("---")
+
+    # Core memory values
+    st.subheader("📊 Player Stats (from Memory)")
+
+    col1, col2, col3, col4 = st.columns(4)
     with col1:
-        # Placeholder for live feed
-        st.info("📹 Live vision feed -- connect ScreenCapture for live preview")
-
-        # Show detection summary
-        vision = status.get("vision", {})
-        detections = vision.get("recent_detections", {})
-
-        if detections:
-            st.subheader("Recent Detections")
-            det_data = []
-            for name, data in detections.items():
-                det_data.append({
-                    "Template": name,
-                    "Found": "✅" if data.get("found") else "❌",
-                    "Confidence": f"{data.get('confidence', 0)*100:.1f}%",
-                    "Position": str(data.get("position", "N/A")),
-                })
-
-            if HAS_PANDAS:
-                st.dataframe(
-                    pd.DataFrame(det_data),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-            else:
-                for d in det_data:
-                    st.text(f"  {d['Template']}: {d['Found']} ({d['Confidence']})")
+        health = gs.get("health", (0, 0))
+        if health and health[1] > 0:
+            hp_pct = (health[0] / health[1]) * 100
+            st.metric(
+                label="❤️ Health",
+                value=f"{health[0]} / {health[1]}",
+            )
+            st.progress(hp_pct / 100.0, text=f"{hp_pct:.0f}%")
         else:
-            st.info("No detection data available")
+            st.metric(label="❤️ Health", value="N/A")
 
     with col2:
-        st.subheader("Detection Settings")
-        st.slider("Template Threshold", 0.0, 1.0, 0.8, 0.05, key="det_thresh")
-        st.slider("OCR Confidence", 0.0, 1.0, 0.7, 0.05, key="ocr_conf")
-        st.checkbox("Multi-scale Matching", value=True, key="multi_scale")
-        st.checkbox("GPU for OCR", value=True, key="gpu_ocr")
+        energy = gs.get("energy", (0, 0))
+        if energy and energy[1] > 0:
+            ki_pct = (energy[0] / energy[1]) * 100
+            st.metric(
+                label="⚡ Ki",
+                value=f"{energy[0]} / {energy[1]}",
+            )
+            st.progress(ki_pct / 100.0, text=f"{ki_pct:.0f}%")
+        else:
+            st.metric(label="⚡ Ki", value="N/A")
+
+    with col3:
+        bp = gs.get("bp", 0)
+        st.metric(
+            label="💪 Battle Power",
+            value=f"{bp:,}" if bp else "N/A",
+        )
+
+    with col4:
+        tier = gs.get("tier", 0)
+        st.metric(
+            label="⭐ Tier",
+            value=str(tier) if tier else "N/A",
+        )
+
+    st.markdown("---")
+
+    # Detailed stats
+    stats = gs.get("stats", {})
+    if stats and isinstance(stats, dict):
+        st.subheader("📈 Detailed Stats")
+        stat_data = [{"Stat": k, "Value": v} for k, v in stats.items()]
+        if HAS_PANDAS and stat_data:
+            st.dataframe(
+                pd.DataFrame(stat_data),
+                use_container_width=True,
+                hide_index=True,
+            )
+        elif stat_data:
+            for row in stat_data:
+                st.text(f"  {row['Stat']}: {row['Value']}")
+    else:
+        st.info("No detailed stats available from memory")
+
+    st.markdown("---")
+
+    # Location and state
+    st.subheader("🌍 World State")
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Location", gs.get("location", "Unknown"))
+    with col2:
+        st.metric("In Combat", "Yes" if gs.get("combat_active") else "No")
+    with col3:
+        st.metric("Flying", "Yes" if gs.get("is_flying") else "No")
+    with col4:
+        st.metric("Menu Open", "Yes" if gs.get("in_menu") else "No")
+
+    st.markdown("---")
+
+    # Memory read metrics
+    st.subheader("⚙️ Memory Read Metrics")
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Read Latency", f"{mem.get('read_latency_ms', 0):.2f} ms")
+    with col2:
+        st.metric("Total Reads", mem.get("read_count", 0))
+    with col3:
+        st.metric("Successful Reads", mem.get("read_success", 0))
+    with col4:
+        rate = mem.get('success_rate', 0) * 100
+        st.metric("Success Rate", f"{rate:.1f}%")
+
+    # Process info
+    st.markdown("---")
+    st.subheader("🔍 Process Info")
+    process_found = mem.get("process_found", False)
+    if process_found:
+        st.success("✅ dreamseeker.exe found and opened")
+    else:
+        st.error("❌ dreamseeker.exe not found — is the game running?")
+
+    # Memory addresses (placeholder — real addresses would come from calibration)
+    st.markdown("---")
+    st.subheader("📍 Pointer Chain Addresses")
+    st.info(
+        "Memory addresses are loaded from your calibration file. "
+        "These show the resolved addresses for each pointer chain."
+    )
+
+    address_data = [
+        {"Value": "Health Current", "Type": "int32", "Status": "✅" if health and health[0] > 0 else "❌"},
+        {"Value": "Health Maximum", "Type": "int32", "Status": "✅" if health and health[1] > 0 else "❌"},
+        {"Value": "Ki Current", "Type": "int32", "Status": "✅" if energy and energy[0] > 0 else "❌"},
+        {"Value": "Ki Maximum", "Type": "int32", "Status": "✅" if energy and energy[1] > 0 else "❌"},
+        {"Value": "Battle Power", "Type": "int32", "Status": "✅" if bp else "❌"},
+        {"Value": "Tier", "Type": "int32", "Status": "✅" if tier else "❌"},
+        {"Value": "Location", "Type": "string", "Status": "✅" if gs.get("location") != "Unknown" else "❌"},
+        {"Value": "Combat Flag", "Type": "bool", "Status": "✅"},
+        {"Value": "Flying Flag", "Type": "bool", "Status": "✅"},
+        {"Value": "Menu Flag", "Type": "bool", "Status": "✅"},
+    ]
+
+    if HAS_PANDAS:
+        st.dataframe(
+            pd.DataFrame(address_data),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        for row in address_data:
+            st.text(f"  {row['Status']} {row['Value']} ({row['Type']})")
 
 
 def page_game_state(status: Dict[str, Any]) -> None:
@@ -483,7 +628,7 @@ def page_game_state(status: Dict[str, Any]) -> None:
 
     gs = status.get("game_state", {})
 
-    # Health and Energy
+    # Health and Ki
     col1, col2, col3 = st.columns(3)
     with col1:
         st.metric("Current State", gs.get("current_state", "?"))
@@ -494,7 +639,7 @@ def page_game_state(status: Dict[str, Any]) -> None:
 
     st.markdown("---")
 
-    # Health/Energy bars
+    # Health/Ki bars
     col1, col2 = st.columns(2)
     with col1:
         st.subheader("Health")
@@ -505,11 +650,39 @@ def page_game_state(status: Dict[str, Any]) -> None:
             st.error("⚠️ LOW HEALTH")
 
     with col2:
-        st.subheader("Energy")
+        st.subheader("Ki")
         en = gs.get("energy_pct", 0)
         st.progress(en, text=f"{en*100:.0f}%")
         if en < 0.3:
-            st.warning("⚠️ Low Energy")
+            st.warning("⚠️ Low Ki")
+
+    st.markdown("---")
+
+    # BP and Tier
+    col1, col2 = st.columns(2)
+    with col1:
+        bp = gs.get("bp", 0)
+        st.subheader("Battle Power")
+        st.markdown(f"<div class='memory-value'>{bp:,}</div>", unsafe_allow_html=True)
+    with col2:
+        tier = gs.get("tier", 0)
+        race = gs.get("race", "Unknown")
+        st.subheader("Tier / Race")
+        st.markdown(
+            f"<div class='memory-value'>Tier {tier} — {race}</div>",
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("---")
+
+    # Nearby entities
+    entities = gs.get("nearby_entities", [])
+    st.subheader(f"👥 Nearby Entities ({len(entities)})")
+    if entities:
+        for entity_name in entities[:20]:
+            st.text(f"  • {entity_name}")
+    else:
+        st.info("No nearby entities detected")
 
     st.markdown("---")
 
@@ -658,10 +831,11 @@ def page_strategy(status: Dict[str, Any]) -> None:
 
 
 def page_performance(status: Dict[str, Any]) -> None:
-    """Render the Performance page with FPS graphs and latency charts."""
+    """Render the Performance page with FPS and memory read graphs."""
     st.header("📊 Performance")
 
     perf = status.get("performance", {})
+    mem = status.get("memory", {})
 
     # Performance metrics
     col1, col2, col3, col4 = st.columns(4)
@@ -678,46 +852,76 @@ def page_performance(status: Dict[str, Any]) -> None:
 
     # Simulated FPS history chart
     if HAS_PLOTLY:
-        st.subheader("FPS History (Simulated)")
+        col1, col2 = st.columns(2)
 
-        # Generate simulated FPS data based on current metrics
-        current_fps = perf.get("current_fps", 30.0)
-        num_points = 60
-        timestamps = list(range(num_points))
-        fps_values = [
-            max(0, current_fps + np.random.normal(0, 3))
-            for _ in range(num_points)
-        ]
+        with col1:
+            st.subheader("FPS History (Simulated)")
+            current_fps = perf.get("current_fps", 30.0)
+            num_points = 60
+            timestamps = list(range(num_points))
+            fps_values = [
+                max(0, current_fps + np.random.normal(0, 3))
+                for _ in range(num_points)
+            ]
 
-        fig = go.Figure()
-        fig.add_trace(
-            go.Scatter(
-                x=timestamps,
-                y=fps_values,
-                mode="lines",
-                name="FPS",
-                line=dict(color="#00FF88", width=2),
-                fill="tozeroy",
-                fillcolor="rgba(0, 255, 136, 0.1)",
+            fig = go.Figure()
+            fig.add_trace(
+                go.Scatter(
+                    x=timestamps,
+                    y=fps_values,
+                    mode="lines",
+                    name="FPS",
+                    line=dict(color="#00FF88", width=2),
+                    fill="tozeroy",
+                    fillcolor="rgba(0, 255, 136, 0.1)",
+                )
             )
-        )
-        fig.add_hline(
-            y=perf.get("avg_fps_1m", 30),
-            line_dash="dash",
-            line_color="#FFD700",
-            annotation_text="avg",
-        )
-        fig.update_layout(
-            xaxis_title="Seconds Ago",
-            yaxis_title="FPS",
-            height=350,
-            margin=dict(t=30, b=40, l=60, r=30),
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(20,20,30,0.5)",
-            font=dict(color="#fafafa"),
-            showlegend=False,
-        )
-        st.plotly_chart(fig, use_container_width=True)
+            fig.add_hline(
+                y=perf.get("avg_fps_1m", 30),
+                line_dash="dash",
+                line_color="#FFD700",
+                annotation_text="avg",
+            )
+            fig.update_layout(
+                xaxis_title="Seconds Ago",
+                yaxis_title="FPS",
+                height=350,
+                margin=dict(t=30, b=40, l=60, r=30),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(20,20,30,0.5)",
+                font=dict(color="#fafafa"),
+                showlegend=False,
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+        with col2:
+            st.subheader("Memory Read Latency")
+            latencies = [mem.get("read_latency_ms", 5.0)] * 30
+            timestamps = list(range(30))
+
+            fig2 = go.Figure()
+            fig2.add_trace(
+                go.Scatter(
+                    x=timestamps,
+                    y=latencies,
+                    mode="lines",
+                    name="Latency",
+                    line=dict(color="#8888FF", width=2),
+                    fill="tozeroy",
+                    fillcolor="rgba(136, 136, 255, 0.1)",
+                )
+            )
+            fig2.update_layout(
+                xaxis_title="Reads Ago",
+                yaxis_title="Latency (ms)",
+                height=350,
+                margin=dict(t=30, b=40, l=60, r=30),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(20,20,30,0.5)",
+                font=dict(color="#fafafa"),
+                showlegend=False,
+            )
+            st.plotly_chart(fig2, use_container_width=True)
 
     # Frame time metric
     st.markdown("---")
@@ -727,6 +931,18 @@ def page_performance(status: Dict[str, Any]) -> None:
         st.metric("Avg Frame Time", f"{perf.get('avg_frame_time_ms', 0):.2f} ms")
     with col2:
         st.metric("Total Frames", perf.get("total_frames", 0))
+
+    # Memory read metrics
+    st.markdown("---")
+    st.subheader("Memory Read Performance")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("Total Reads", mem.get("read_count", 0))
+    with col2:
+        st.metric("Successful Reads", mem.get("read_success", 0))
+    with col3:
+        rate = mem.get("success_rate", 0) * 100
+        st.metric("Success Rate", f"{rate:.1f}%")
 
     # Decision latency
     st.markdown("---")
@@ -808,127 +1024,66 @@ def page_logs(status: Dict[str, Any]) -> None:
 
     st.markdown("---")
 
-    # Display logs in a code block with color-coding
+    # Display logs
     if log_lines:
-        styled_lines = []
-        for line in log_lines:
-            if "ERROR" in line or "CRITICAL" in line:
-                styled_lines.append(f"<span style='color:#FF6B6B'>{line}</span>")
-            elif "WARNING" in line:
-                styled_lines.append(f"<span style='color:#FFD93D'>{line}</span>")
-            elif "DEBUG" in line:
-                styled_lines.append(f"<span style='color:#6BCB77'>{line}</span>")
-            else:
-                styled_lines.append(line)
-
-        log_text = "\n".join(styled_lines)
-        st.markdown(
-            f"""
-            <div style="background-color:#1e1e2e; padding:15px; border-radius:8px;
-                        font-family:monospace; font-size:0.8rem; overflow-y:auto;
-                        max-height:600px; white-space:pre-wrap;">
-                {log_text}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        # Stats
-        st.markdown("---")
-        st.text(
-            f"Showing {len(log_lines)} lines "
-            f"({sum(1 for l in log_lines if 'ERROR' in l)} errors, "
-            f"{sum(1 for l in log_lines if 'WARNING' in l)} warnings)"
-        )
+        log_text = "".join(log_lines)
+        st.code(log_text, language="log")
     else:
-        st.info(f"No log entries found (filter: {level_filter})")
+        st.info("No log data available")
 
 
 def page_settings(status: Dict[str, Any]) -> None:
-    """Render the Settings page with configurable thresholds and toggles."""
+    """Render the Settings page."""
     st.header("⚙️ Settings")
 
-    # Detection thresholds
-    st.subheader("🔍 Detection Thresholds")
-    with st.form("detection_settings"):
-        template_thresh = st.slider(
-            "Template Matching Threshold",
-            0.0,
-            1.0,
-            0.8,
-            0.05,
-            help="Minimum confidence for template matches",
-        )
-        ocr_confidence = st.slider(
-            "OCR Confidence Threshold",
-            0.0,
-            1.0,
-            0.7,
-            0.05,
-            help="Minimum confidence for OCR text recognition",
-        )
-        submitted = st.form_submit_button("Save Detection Settings")
-        if submitted:
-            st.success("Settings saved (apply in config.yaml)")
+    st.subheader("Memory Reader")
+    st.slider("Target FPS", 1, 60, 30, key="target_fps")
+    st.checkbox("Auto-retry process attach", value=True, key="auto_retry")
+    calibration_path = st.text_input(
+        "Calibration File Path",
+        value="offsets.json",
+        key="calibration_path",
+    )
+    if st.button("Load Calibration", key="load_cal"):
+        st.info(f"Calibration would be loaded from: {calibration_path}")
 
     st.markdown("---")
 
-    # Module toggles
-    st.subheader("🔌 Module Toggles")
-    modules = status.get("modules", {})
-
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.checkbox("Screen Capture", value=True, key="mod_capture")
-        st.checkbox("Template Matching", value=True, key="mod_matcher")
-        st.checkbox("OCR Reader", value=True, key="mod_ocr")
-    with col2:
-        st.checkbox("State Machine", value=True, key="mod_state")
-        st.checkbox("LLM Strategist", value=True, key="mod_llm")
-        st.checkbox("Input Controller", value=True, key="mod_input")
-    with col3:
-        st.checkbox("Server Intel", value=modules.get("server_intel", False), key="mod_intel")
-        st.checkbox("Telemetry", value=True, key="mod_telemetry")
-        st.checkbox("Session Recording", value=False, key="mod_recording")
+    st.subheader("Decision Engine")
+    st.slider("LLM Strategy Interval (seconds)", 1, 60, 5, key="llm_interval")
+    st.slider("Combat Health Threshold", 0.0, 1.0, 0.3, 0.05, key="combat_threshold")
+    st.checkbox("Enable LLM Strategist", value=True, key="enable_llm")
+    st.checkbox("Enable FSM Fallback", value=True, key="enable_fsm")
 
     st.markdown("---")
 
-    # Bot behavior
-    st.subheader("🤖 Bot Behavior")
-    with st.form("behavior_settings"):
-        combat_health = st.slider(
-            "Flee Health Threshold",
-            0.0,
-            1.0,
-            0.3,
-            0.05,
-            help="Flee combat when health drops below this",
-        )
-        strategy_interval = st.slider(
-            "Strategy Interval (seconds)",
-            1,
-            60,
-            5,
-            help="How often to query the LLM strategist",
-        )
-        st.checkbox("Auto-Transform", value=True, key="auto_transform")
-        st.checkbox("Emergency Stop on Low HP", value=True, key="emergency_low_hp")
-        submitted = st.form_submit_button("Save Behavior Settings")
-        if submitted:
-            st.success("Behavior settings saved (apply in config.yaml)")
+    st.subheader("Input")
+    st.selectbox(
+        "Human Likeness",
+        ["low", "medium", "high"],
+        index=2,
+        key="human_likeness",
+    )
+    st.text_input("Emergency Stop Key", value="f12", key="emergency_key")
 
     st.markdown("---")
 
-    # System info
-    st.subheader("ℹ️ System Information")
-    st.json({
-        "status_file": STATUS_FILE,
-        "refresh_interval": REFRESH_INTERVAL,
-        "pandas": HAS_PANDAS,
-        "plotly": HAS_PLOTLY,
-        "opencv": HAS_CV2,
-        "timestamp": datetime.now().isoformat(),
-    })
+    st.subheader("Plugins")
+    plugins = status.get("modules", {})
+    if plugins:
+        for name, available in plugins.items():
+            st.checkbox(
+                f"Enable {name}",
+                value=available,
+                key=f"plugin_{name}",
+            )
+    else:
+        st.info("No plugin data available")
+
+    st.markdown("---")
+
+    if st.button("💾 Save Settings", key="save_settings"):
+        st.success("Settings saved (placeholder)")
 
 
 # ---------------------------------------------------------------------------
@@ -936,33 +1091,31 @@ def page_settings(status: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 def main() -> None:
     """Main dashboard entry point."""
-    # Load status
     status = load_status()
-
-    # Render sidebar
     selected_page = render_sidebar(status)
 
-    # Render selected page
-    if selected_page == "🏠 Overview":
-        page_overview(status)
-    elif selected_page == "👁️ Vision Feed":
-        page_vision_feed(status)
-    elif selected_page == "🎮 Game State":
-        page_game_state(status)
-    elif selected_page == "🧠 Strategy":
-        page_strategy(status)
-    elif selected_page == "📊 Performance":
-        page_performance(status)
-    elif selected_page == "📝 Logs":
-        page_logs(status)
-    elif selected_page == "⚙️ Settings":
-        page_settings(status)
+    # Route to the selected page
+    page_map = {
+        "🏠 Overview": page_overview,
+        "🧠 Memory State": page_memory_state,
+        "🎮 Game State": page_game_state,
+        "🧠 Strategy": page_strategy,
+        "📊 Performance": page_performance,
+        "📝 Logs": page_logs,
+        "⚙️ Settings": page_settings,
+    }
 
-    # Auto-refresh
-    time.sleep(0.05)
-    st_autorefresh = st.empty()
-    st_autorefresh.text("")
-    st_autorefresh.empty()
+    page_fn = page_map.get(selected_page, page_overview)
+    page_fn(status)
+
+    # Auto-refresh indicator
+    st.sidebar.markdown("---")
+    st.sidebar.caption(f"Auto-refresh: {REFRESH_INTERVAL}s")
+    st.sidebar.caption(f"Last updated: {datetime.now().strftime('%H:%M:%S')}")
+
+    # Trigger auto-refresh
+    time.sleep(REFRESH_INTERVAL)
+    st.rerun()
 
 
 if __name__ == "__main__":

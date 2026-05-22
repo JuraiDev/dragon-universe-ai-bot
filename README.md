@@ -18,6 +18,7 @@
     ║            ╚═════╝ ╚═╝  ╚═══╝╚═╝  ╚═══╝  ╚══════╝╚═╝  ╚═╝╚══════╝     ║
     ║                                                                       ║
     ║                    AI-Powered Dragon Universe Bot                     ║
+    ║              V3 — Direct Memory Access Architecture                   ║
     ║                                                                       ║
     ╚═══════════════════════════════════════════════════════════════════════╝
 -->
@@ -28,12 +29,12 @@
 </h1>
 
 <p align="center">
-  <strong>An intelligent automation system for the BYOND <em>Dragon Universe</em> game — powered by computer vision, finite-state machines, and large language models.</strong>
+  <strong>An intelligent automation system for the BYOND <em>Dragon Universe</em> game — powered by direct memory access, finite-state machines, and large language models.</strong>
 </p>
 
 <p align="center">
   <a href="#"><img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square&logo=python" alt="Python 3.10+"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PROPRIETARY-red?style=flat-square" alt="License: Proprietary"></a>
   <a href="#"><img src="https://img.shields.io/badge/code%20style-black-000000?style=flat-square" alt="Code style: black"></a>
   <a href="#"><img src="https://img.shields.io/badge/tests-pytest-yellow?style=flat-square" alt="Tests: pytest"></a>
   <a href="#"><img src="https://img.shields.io/github/v/release/JuraiDev/dragon-universe-ai-bot?style=flat-square" alt="Release"></a>
@@ -56,22 +57,25 @@
 
 ## What is this?
 
-**Dragon Universe AI Bot** is a sophisticated automation framework for the BYOND *Dragon Universe* game. It uses real-time **computer vision** (screen capture + OCR), a **finite-state machine** for reflex decisions, and an **LLM strategist** (Claude/GPT) for deep strategic planning — all working together to create an AI that actually understands the game.
+**Dragon Universe AI Bot V3** is a sophisticated automation framework for the BYOND *Dragon Universe* game. It reads game state **directly from process memory** — no screenshots, no computer vision, no OCR. The result is faster, more accurate, and completely immune to UI changes.
 
-Think of it as your personal Z-fighter training partner: it watches the screen, reads your health/energy, detects enemies, trains efficiently, fights intelligently, and adapts its strategy on the fly. Every input is randomized to look human-like, and every decision is logged for transparency.
+Think of it as your personal Z-fighter training partner: it reads your exact health/ki/BP/tier values from memory, detects enemies, trains efficiently, fights intelligently, and adapts its strategy on the fly. Every input is randomized to look human-like, and every decision is logged for transparency.
+
+> **No screenshots. No CV. Direct memory access.**
 
 ### Feature Grid
 
 | | Feature | Description |
 |---|---------|-------------|
-| :movie_camera: | **Real-Time Screen Vision** | 30 FPS screen capture with BetterCam (Desktop Duplication API) + MSS fallback |
-| :mag: | **Template Matching** | OpenCV NCC-based UI detection for health bars, enemies, chat, menus |
-| :brain: | **OCR Text Reading** | PaddleOCR reads health, energy, and chat messages directly from the screen |
+| :brain: | **Direct Memory Access** | Reads exact health, ki, BP, tier, and stats from process memory — zero latency, zero errors |
+| :zap: | **Pointer Chain Resolution** | Follows multi-level pointer chains to locate values regardless of game restarts |
+| :mag: | **Signature Scanning** | Automatically finds memory offsets using byte-pattern scanning |
 | :zap: | **State Machine Reflexes** | Sub-10ms rule-based decisions for combat, fleeing, training, and recovery |
-| :robot: | **LLM Strategist** | Claude/GPT-powered strategic advisor with embedded game knowledge |
+| :robot: | **LLM Strategist** | Claude/GPT-powered strategic advisor with exact memory values in every prompt |
 | :bar_chart: | **Embedded Game Database** | Full race data, transformations, training efficiency formulas, and build orders |
 | :computer_mouse: | **Human-Like Input** | Bezier-curve mouse movement, randomized keypress timing, variable typing speed |
 | :globe_with_meridians: | **Server Intelligence** | BYOND Topic protocol queries — track server popularity and find active servers |
+| :chart_with_upwards_trend: | **Streamlit Dashboard** | Real-time memory state viewer, performance graphs, decision log, and settings |
 
 ---
 
@@ -79,40 +83,56 @@ Think of it as your personal Z-fighter training partner: it watches the screen, 
 
 ```
                     +-------------------------------------+
-                    |         Dragon Universe AI Bot       |
-                    |         ====================         |
+                    |    Dragon Universe AI Bot V3         |
+                    |    =========================         |
                     +------------------+------------------+
                                        |
          +-----------------------------+-----------------------------+
          |                             |                             |
          v                             v                             v
    +----------+               +--------------+               +-----------+
-   |  Vision  |               |     Brain    |               |   Input   |
+   |  Memory  |               |     Brain    |               |   Input   |
    |  Module  |<------------->|    Module    |<------------->|  Module   |
    +-----+----+               +------+-------+               +-----+-----+
          |                           |                             |
    +-----+------+             +------+-------+                   |
-   | Capture    |             | State Machine|                   |
-   | (BetterCam |             | (transitions)|                   |
-   |  / MSS)    |             +------+-------+                   |
+   | Process    |             | State Machine|                   |
+   | Scanner    |             | (transitions)|                   |
+   | (Win32 API)|             +------+-------+                   |
    +-----+------+             +------+-------+             +-----+-------+
-   | Template   |             | LLM Strategist|            | PyDirectInput|
-   | Matcher    |             | (Claude/GPT) |            |  + Win32     |
-   | (OpenCV)   |             +------+-------+            +-------------+
+   | Pointer    |             | LLM Strategist|            | PyDirectInput|
+   | Chain      |             | (Claude/GPT) |            |  + Win32     |
+   | Resolver   |             +------+-------+            +-------------+
    +-----+------+             +------+-------+
-   | OCR        |             | Game State DB|
-   | (PaddleOCR)|             | (dataclass)  |
+   | Signature  |             | Game State DB|
+   | Scanner    |             | (dataclass)  |
    +------------+             +--------------+
+   | State      |
+   | Extractor  |
+   +------------+
 
    +===============================================================+
    |  Data Flow (every frame, ~33ms @ 30 FPS)                      |
    |  -----------------------------------------------------------  |
-   |  1. Capture screen --> 2. Detect templates                    |
-   |  3. Read OCR text  --> 4. Update GameState                    |
-   |  5. Update FSM     --> 6. Query LLM (async)                   |
-   |  7. Execute actions --> 8. Periodic server intel              |
+   |  1. Read process memory --> 2. Extract state values           |
+   |  3. Update GameState   --> 4. Update FSM                      |
+   |  5. Query LLM (async)  --> 6. Execute actions                 |
+   |  7. Plugin hooks       --> 8. Telemetry export                |
    +===============================================================+
 ```
+
+### V3 vs V2
+
+| | V2 (Screenshot) | V3 (Memory) |
+|---|---|---|
+| State detection | Screen capture + OCR (slow, error-prone) | Direct memory read (instant, exact) |
+| Health/ki reading | PaddleOCR text extraction (~200ms) | ReadInt32 from memory (<1ms) |
+| Enemy detection | Template matching on screenshots | Read entity list from memory |
+| Chat reading | OCR on chat region | Read string buffer from memory |
+| Dependencies | bettercam, mss, opencv-python, paddleocr | None (uses built-in Win32 API) |
+| Accuracy | Affected by UI themes, overlays, resolution | Exact values, UI-independent |
+| CPU usage | High (image processing + OCR) | Minimal (raw memory reads) |
+| Startup | ~5s (model loading) | ~1s (process attach + calibration) |
 
 ---
 
@@ -123,7 +143,7 @@ Think of it as your personal Z-fighter training partner: it watches the screen, 
 - **Windows 10/11** (the game runs via BYOND on Windows)
 - **Python 3.10+**
 - **BYOND** installed with *Dragon Universe* running
-- **GPU** recommended for PaddleOCR (falls back to CPU)
+- **Administrator privileges** (for process memory access)
 
 ### 1. Clone the repository
 
@@ -137,7 +157,6 @@ cd dragon-universe-ai-bot
 ```bash
 python -m venv .venv
 .venv\Scripts\activate  # Windows
-# or: source .venv/bin/activate  # Linux/macOS (dev only)
 ```
 
 ### 3. Install dependencies
@@ -146,35 +165,46 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 4. Configure your settings
+> **V3 Note:** No GPU required. No PaddleOCR, no OpenCV. Just Python + Win32 API.
+
+### 4. Diagnose your setup
 
 ```bash
-# Edit config.yaml with your API keys and preferences
-copy config.yaml config.local.yaml
-notepad config.local.yaml
+python tools/diagnose.py
 ```
 
-Add your LLM API keys:
-```yaml
-api_keys:
-  anthropic: "sk-ant-your-key-here"   # Recommended (Claude)
-  openai: "sk-your-key-here"          # Fallback (GPT-4o)
-```
+This checks:
+- BYOND / dreamseeker.exe is running
+- Process can be opened for memory reading
+- Required Python packages are installed
 
-### 5. Launch the bot
+### 5. Find memory offsets
 
 ```bash
-# Standard run
-python du_bot.py
+python tools/find_offsets.py
+```
+
+This scans the game process for known byte signatures and builds a calibration file (`offsets.json`) with all memory addresses. Save the output — you'll need it.
+
+> **Offsets only need to be found once per game version.** After a game update, re-run this tool.
+
+### 6. Launch the bot
+
+```bash
+# Standard run (with calibration)
+python du_bot.py --calibration offsets.json
 
 # Debug mode (verbose logging)
-python du_bot.py --debug
+python du_bot.py --calibration offsets.json --debug
 
 # Rule-based only (no LLM calls -- free!)
-python du_bot.py --no-llm
+python du_bot.py --calibration offsets.json --no-llm
 
 # Custom config
-python du_bot.py --config config.local.yaml
+python du_bot.py --config my_config.yaml --calibration offsets.json
+
+# With dashboard
+python du_bot.py --calibration offsets.json --dashboard
 ```
 
 **Emergency stop:** Press **F12** at any time to immediately halt all input.
@@ -191,14 +221,12 @@ All settings live in `config.yaml`. Key options:
 | Core | `human_likeness` | `"high"` | Input randomization level: `low` / `medium` / `high` |
 | Core | `llm_model` | `"claude-sonnet-4-20250514"` | Primary LLM model identifier |
 | Core | `training_preference` | `"auto"` | Preferred training: `auto` / `leech` / `time_chamber` / `shadow_spar` |
-| Detection | `detection_thresholds.template` | 0.8 | Minimum template match confidence (0.0-1.0) |
-| Detection | `detection_thresholds.ocr_confidence` | 0.7 | Minimum OCR text confidence (0.0-1.0) |
-| Safety | `emergency_stop_key` | `"f12"` | Key to immediately halt all input |
-| Safety | `afk_timeout_minutes` | 5 | Auto-pause after this many minutes without human input |
-| Vision | `vision.capture_backend` | `"bettercam"` | Screen capture: `bettercam` or `mss` |
-| Vision | `vision.use_gpu_for_ocr` | `true` | Use GPU for PaddleOCR (falls back to CPU) |
 | Brain | `brain.llm_strategy_interval_seconds` | 5 | Seconds between LLM strategy calls |
 | Brain | `brain.combat_health_threshold` | 0.3 | Flee when health drops below this fraction |
+| Memory | `memory.process_name` | `"dreamseeker.exe"` | Process name to attach to |
+| Memory | `memory.calibration_file` | `"offsets.json"` | Default calibration file path |
+| Safety | `emergency_stop_key` | `"f12"` | Key to immediately halt all input |
+| Safety | `afk_timeout_minutes` | 5 | Auto-pause after this many minutes without human input |
 | Server | `server_intel.enabled` | `true` | Enable BYOND server monitoring |
 | Server | `server_intel.monitor_interval_seconds` | 60 | Seconds between server status checks |
 | Logging | `logging.level` | `"INFO"` | Log level: `DEBUG` / `INFO` / `WARNING` / `ERROR` |
@@ -219,140 +247,147 @@ The bot uses your game's key bindings from `config.yaml`:
 | Skills | `F1` - `F10` |
 | Transform | `F` |
 | Power Up | `P` |
-| Command | `;` (semicolon) |
+| Command | `;` |
 
 ---
 
 ## Controls & Safety
 
-| Feature | How It Works | Default |
-|---------|-------------|---------|
-| **Emergency Stop** | Press `F12` -- immediately halts all keyboard/mouse input | Active |
-| **Window Verification** | Input is only sent when the BYOND window is active | Enabled |
-| **AFK Timeout** | Auto-pauses automation after 5 min of no human input | 5 min |
-| **Human Randomization** | Keypress timing, mouse curves, and delays are randomized | High |
-| **Graceful Shutdown** | `Ctrl+C` releases all held keys and stops cleanly | -- |
-| **Demo Mode** | Runs without input if `pydirectinput` is missing | Auto |
-| **LLM Disable Flag** | `--no-llm` runs rule-based only, zero API cost | CLI flag |
+- **F12** — Emergency stop (releases all keys, pauses all input)
+- **Ctrl+C** — Graceful shutdown (saves telemetry, releases keys)
+- The bot will not send input if the game window is not focused
+- Safety checks prevent input when Windows UAC or admin dialogs are visible
+- All keypress durations are randomized (±15% jitter) to appear human
 
 ---
 
-## How the Metagame Works
+## Development
 
-The bot doesn't just mash buttons -- it **understands** Dragon Universe's metagame:
+### Running Tests
 
-1. **Training Optimization**: The embedded `GameDatabase` knows every race's multipliers and the efficiency of each training method. It picks `leech` (5x) when a stronger player is nearby, falls back to `time_chamber` (4x), `shadow_spar` (2.5x), `meditation` (1.5x), or basic `train` (1x) based on what's available and your tier.
+```bash
+# All tests
+pytest
 
-2. **Combat Intelligence**: The state machine evaluates threats every frame. At >80% health it goes all-out with combos and target lock. At 50-80% it plays defensively with dodging and regeneration. Below 30% it flees. The LLM adds strategic depth: timing transformations, choosing targets, and adapting to chat intel.
+# Exclude slow tests
+pytest -m "not slow"
 
-3. **Race Awareness**: The strategist knows Saiyans should prioritize Str/Dur for Zenkai, Frost Lords should speed-stack for hit-and-run, and Bio-Androids should leverage regeneration. Build orders and combat rotations are race-specific.
+# Exclude memory tests (Windows-only)
+pytest -m "not memory"
 
-4. **Transformation Timing**: The LLM knows your race's forms (SSJ -> SSJ2 -> SSJ3 -> SSJG -> SSJB -> UI for Saiyans) and advises when to transform based on combat pressure and your current BP.
+# Coverage
+pytest --cov=core --cov=brain --cov=memory --cov-report=term-missing
+```
 
----
+### Project Structure
 
-## Screenshots
+```
+dragon-universe-ai-bot/
+├── core/               # Orchestrator, config, logging, telemetry, plugins
+│   ├── orchestrator.py
+│   ├── config.py
+│   ├── logger.py
+│   ├── telemetry.py
+│   └── plugin_system.py
+├── memory/             # V3: Process memory reading (NEW)
+│   ├── process_scanner.py
+│   ├── pointer_chain.py
+│   ├── signature_scanner.py
+│   └── state_extractor.py
+├── brain/              # Decision making (FSM + LLM)
+│   ├── decision_router.py
+│   ├── game_state.py
+│   ├── llm_agent.py
+│   └── state_machine.py
+├── input/              # Human-like input automation
+│   └── controller.py
+├── knowledge/          # Game data (races, skills, builds)
+│   ├── game_db.py
+│   └── strategies.py
+├── server_intel/       # BYOND server queries
+│   └── topic_query.py
+├── dashboard/          # Streamlit real-time dashboard
+│   └── app.py
+├── plugins/            # Plugin hooks (anti-afk, auto-loot, etc.)
+├── tools/              # CLI utilities
+│   ├── diagnose.py
+│   └── find_offsets.py
+├── tests/              # Test suite
+├── docs/               # Documentation
+│   ├── ARCHITECTURE.md
+│   ├── API.md
+│   └── TROUBLESHOOTING.md
+├── du_bot.py           # Entry point
+├── config.yaml         # Default configuration
+├── pyproject.toml
+├── requirements.txt
+├── LICENSE
+└── README.md
+```
 
-> :camera: *Screenshots coming soon -- check the [Discussions](https://github.com/JuraiDev/dragon-universe-ai-bot/discussions) tab for community-submitted screenshots!*
+### Linting & Formatting
 
-| Mode | Preview |
-|------|---------|
-| Training Mode | *Screenshot placeholder* |
-| Combat Mode | *Screenshot placeholder* |
-| Debug Overlay | *Screenshot placeholder* |
+```bash
+# Format code
+black core/ brain/ memory/ input/ knowledge/ server_intel/ dashboard/ tests/
+
+# Lint
+ruff check .
+
+# Type check
+mypy core/ brain/ memory/ input/
+
+# Pre-commit hooks
+pre-commit run --all-files
+```
 
 ---
 
 ## FAQ
 
-**Q: Is this allowed by the game? Will I get banned?**
-> A: This tool uses screen reading and simulated input -- the same techniques as macro software. Use at your own risk. The human-like randomization and window-only input help reduce detection, but no automation is 100% undetectable. We recommend using `--no-llm` (pure rule-based) for the lowest profile.
+**Q: Do I need a GPU?**
+A: No. V3 does not use any image processing or OCR. A CPU-only system is sufficient.
 
-**Q: Does it work on Linux or macOS?**
-> A: The core Python code is cross-platform, but the game (BYOND) and input automation (`pydirectinput`, `win32gui`) require Windows. You can run the vision and brain modules on other platforms for development/testing.
+**Q: Does this work on Linux or macOS?**
+A: The bot itself is cross-platform Python, but the memory reading module requires Windows APIs. You can develop and run tests on any platform, but the bot only functions against the BYOND Windows client.
 
-**Q: How much does the LLM cost to run?**
-> A: Strategy calls happen every 5 seconds by default. Each Claude API call costs ~$0.003-$0.005. That's roughly **$2-5 per hour** of active use. Use `--no-llm` for zero-cost rule-based operation.
+**Q: Is this aimbots / wallhacks?**
+A: No. The bot reads your own game state (health, ki, BP) to make decisions about training and combat. It does not modify game memory, teleport, or see through walls. It only reads and reacts like a skilled player would.
 
-**Q: What resolution does the game need to be?**
-> A: Any resolution works. The template matcher supports multi-scale matching (`find_scaled`), and OCR regions are configurable in `ocr_reader.py`. Default regions are optimized for 1280x720 and 1920x1080.
+**Q: Will I get banned?**
+A: This is a BYOND game, not a modern anti-cheat-protected title. The bot reads memory (like any process monitor) and sends keyboard input (like any macro tool). However, any automation tool carries risk. Use responsibly and never leave it unattended for extended periods.
 
-**Q: Can it handle multiple enemies?**
-> A: The state machine detects enemies via template matching and prioritizes the closest threat (`strongest_nearby_enemy`). The LLM strategist receives a count of nearby entities and can recommend fleeing when outnumbered.
+**Q: How accurate is the memory reading?**
+A: Exact. You get the precise integer values the game uses internally. No OCR errors, no template matching uncertainty, no visual noise.
 
-**Q: How do I add custom templates?**
-> A: Take screenshots of the UI elements you want to detect, save them as PNG in `assets/templates/`, and load them via `TemplateMatcher.load_template("my_template")`. Use the same dimensions as your game resolution for best results.
+**Q: What happens when the game updates?**
+A: Pointer chains may shift after game updates. Re-run `tools/find_offsets.py` to re-calibrate. The process typically takes under 30 seconds.
 
-**Q: Why is the bot not detecting the game window?**
-> A: The window title must contain "Dragon Universe" or "BYOND". Check with `config.yaml` -> `game_window_title`. Run with `--debug` to see window detection logs. Some BYOND skins use custom titles -- adjust the setting accordingly.
-
-**Q: Can I contribute a new race's data?**
-> A: Absolutely! Add race data to `knowledge/game_db.py` (`RACES` dict) and combat rotations to `knowledge/strategies.py` (`COMBAT_ROTATIONS` dict). See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
-
----
-
-## Contributing
-
-We welcome contributions! Whether it's new race data, better combat strategies, bug fixes, or documentation improvements -- every PR helps.
-
-Quick start for contributors:
-
-```bash
-# Fork and clone
-git clone https://github.com/YOUR_NAME/dragon-universe-ai-bot.git
-cd dragon-universe-ai-bot
-
-# Install dev dependencies
-pip install -r requirements.txt
-pip install black ruff pytest
-
-# Run code formatting
-black .
-ruff check . --fix
-
-# Run tests
-pytest
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines.
-
----
-
-## Star History
-
-> :star: Star this repo to see your avatar here! The star history chart will be auto-generated on release.
-
-[![Star History Chart](https://api.star-history.com/svg?repos=JuraiDev/dragon-universe-ai-bot&type=Date)](https://star-history.com/#JuraiDev/dragon-universe-ai-bot&Date)
+**Q: Do I need API keys?**
+A: Only if you want the LLM strategist. The bot works entirely offline with its rule-based state machine using `--no-llm`.
 
 ---
 
 ## License
 
-MIT License (C) [Kevon Gaines (JuraiDev) / Gaines Games](LICENSE)
+**Proprietary Gaines Games License**
 
-```
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Copyright (c) 2025 Kevon Gaines (JuraiDev). All rights reserved.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This software is proprietary and confidential. Unauthorized copying,
+distribution, modification, or use is strictly prohibited without prior
+written consent. See [LICENSE](LICENSE) for full terms.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+---
+
+## Contributing
+
+Contributions are currently managed through private collaboration. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ---
 
 <p align="center">
-  Built with care by <strong>Kevon Gaines (JuraiDev)</strong> / <strong>Gaines Games</strong><br/>
-  Powered by <code>OpenCV</code> &bull; <code>PaddleOCR</code> &bull; <code>Anthropic Claude</code> &bull; <code>Python</code>
+  <strong>Built with 💪 by Gaines Games</strong><br/>
+  <em>Reading memory, not screenshots.</em>
 </p>
