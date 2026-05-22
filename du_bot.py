@@ -63,6 +63,11 @@ Examples:
         action="store_true",
         help="Disable LLM strategic decisions (rule-based mode only)",
     )
+    parser.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="Auto-launch the Streamlit dashboard on startup",
+    )
     return parser.parse_args(argv)
 
 
@@ -92,7 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     log_level = "DEBUG" if args.debug else None
 
     try:
-        orchestrator = DUOrchestrator(config_path=args.config)
+        orchestrator = DUOrchestrator(
+            config_path=args.config,
+            dashboard=args.dashboard,
+        )
     except Exception as exc:
         print(f"ERROR: Failed to initialize orchestrator: {exc}", file=sys.stderr)
         return 1

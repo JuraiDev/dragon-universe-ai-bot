@@ -10,6 +10,7 @@ Exports:
     LLMStrategist     — LLM-backed strategic advisor
 """
 
+from brain.decision_router import Decision, DecisionRouter, DecisionTier
 from brain.game_state import Action, CombatDecision, Entity, GameState
 from brain.llm_agent import LLMStrategist, StrategyDecision
 from brain.state_machine import GameStateMachine
@@ -17,6 +18,9 @@ from brain.state_machine import GameStateMachine
 __all__ = [
     "Action",
     "CombatDecision",
+    "Decision",
+    "DecisionRouter",
+    "DecisionTier",
     "Entity",
     "GameState",
     "GameStateMachine",

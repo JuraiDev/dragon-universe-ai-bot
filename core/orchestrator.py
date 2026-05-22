@@ -3,21 +3,25 @@ Main Orchestrator for the Dragon Universe AI Automation System.
 
 Coordinates all modules in a real-time loop:
     1. Screen capture (vision)
-    2. State detection (template matching + OCR)
+    2. State detection (template matching + OCR + auto-calibration)
     3. Game state update (brain.game_state)
     4. State machine update (brain.state_machine)
-    5. Strategic decisions (brain.llm_agent, async)
+    5. Strategic decisions (brain.decision_router -> FSM + LLM)
     6. Action execution (input.controller)
-    7. Periodic server intel updates
+    7. Plugin hooks (core.plugin_system)
+    8. Telemetry export (core.telemetry)
+    9. Periodic server intel updates
 
 Handles graceful shutdown, keyboard interrupts, and stats tracking.
 Can operate in demo mode without the game running.
+Supports an optional Streamlit dashboard via --dashboard flag.
 """
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+import subprocess
 import sys
 import threading
 import time
@@ -31,6 +35,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 # ---------------------------------------------------------------------------
 from core.config import Config
 from core.logger import get_logger, setup_logging
+from core.plugin_system import PluginManager
+from core.telemetry import Telemetry
 
 # ---------------------------------------------------------------------------
 # Optional module imports — graceful degradation when dependencies missing
@@ -38,25 +44,32 @@ from core.logger import get_logger, setup_logging
 _input_module: Any = None
 _server_intel_module: Any = None
 
+try:
+    from brain.decision_router import DecisionRouter
+    _decision_router_module = True
+except Exception:
+    _decision_router_module = None
+
 # Input controller
-if importlib.util.find_spec("pydirectinput") and importlib.util.find_spec("win32gui"):
-    try:
-        from input.controller import InputController
-        _input_module = True
-    except Exception:
-        _input_module = None
-else:
+try:
+    from input.controller import InputController
+    _input_module = True
+except Exception:
     _input_module = None
 
 # Server intel
-if importlib.util.find_spec("socket"):
-    try:
-        from server_intel.topic_query import ServerInfo, TopicQuerier
-        _server_intel_module = True
-    except Exception:
-        _server_intel_module = None
-else:
+try:
+    from server_intel.topic_query import ServerInfo, TopicQuerier
+    _server_intel_module = True
+except Exception:
     _server_intel_module = None
+
+# Auto-calibrator
+try:
+    from vision.auto_calibrate import AutoCalibrator
+    _auto_calibrate_module = True
+except Exception:
+    _auto_calibrate_module = None
 
 # ---------------------------------------------------------------------------
 # Placeholder / demo implementations for missing dependencies
@@ -107,6 +120,18 @@ class _PlaceholderInputController:  # pragma: no cover
     def clear_emergency_stop(self) -> None:
         pass
 
+    def move_direction(self, direction: str) -> None:
+        pass
+
+    def use_skill(self, slot: int) -> None:
+        pass
+
+    def transform(self) -> None:
+        pass
+
+    def power_up(self) -> None:
+        pass
+
 
 class _PlaceholderTopicQuerier:  # pragma: no cover
     """Placeholder server intel for demo/testing without sockets."""
@@ -133,72 +158,74 @@ class _PlaceholderTopicQuerier:  # pragma: no cover
         return []
 
 
+class _PlaceholderDecisionRouter:  # pragma: no cover
+    """Placeholder decision router when brain module is unavailable."""
+
+    def route(self, game_state: Any, context: Dict[str, Any] | None = None) -> Any:
+        class _PlaceholderDecision:
+            action = "idle"
+            target = ""
+            reasoning = "DecisionRouter unavailable"
+            priority = 1
+            source = "placeholder"
+            def to_action(self):
+                from brain.game_state import Action
+                return Action(type_="idle", params={"reason": "no_router"})
+            def to_dict(self):
+                return {"action": "idle", "source": "placeholder"}
+        return _PlaceholderDecision()
+
+    def get_stats(self) -> Dict[str, Any]:
+        return {}
+
+
 # ---------------------------------------------------------------------------
-# Stats tracking
+# Progress reporter for startup
 # ---------------------------------------------------------------------------
-class _LoopStats:
-    """Tracks performance statistics for the main loop."""
 
-    def __init__(self) -> None:
-        self.frame_count: int = 0
-        self.decision_count: int = 0
-        self.start_time: float = time.time()
-        self.last_fps_update: float = time.time()
-        self.current_fps: float = 0.0
-        self.avg_frame_time_ms: float = 0.0
-        self._frame_times: List[float] = []
-        self._decisions_last_minute: int = 0
-        self._last_decision_reset: float = time.time()
 
-    def record_frame(self, frame_time_s: float) -> None:
-        """Record metrics for one completed loop iteration."""
-        self.frame_count += 1
-        self._frame_times.append(frame_time_s)
+class _StartupProgress:
+    """Reports startup progress with named stages."""
 
-        # Keep only last 60 frame times for rolling average
-        if len(self._frame_times) > 60:
-            self._frame_times.pop(0)
+    STAGES: List[Tuple[str, str]] = [
+        ("config", "Loading configuration"),
+        ("logging", "Setting up logging"),
+        ("input", "Initialising input controller"),
+        ("server_intel", "Initialising server intel"),
+        ("vision", "Initialising vision modules"),
+        ("brain", "Initialising brain modules"),
+        ("router", "Initialising decision router"),
+        ("plugins", "Loading plugins"),
+        ("telemetry", "Starting telemetry"),
+        ("calibration", "Running auto-calibration"),
+        ("ready", "Ready to start"),
+    ]
 
-        # Update FPS every second
-        now = time.time()
-        if now - self.last_fps_update >= 1.0:
-            elapsed = now - self.last_fps_update
-            self.current_fps = self.frame_count / max(elapsed, 0.001)
-            self.frame_count = 0
-            self.last_fps_update = now
+    def __init__(self, logger: Any) -> None:
+        self.logger = logger
+        self.current = 0
+        self.total = len(self.STAGES)
+        self._start_time = time.time()
 
-        # Update average frame time
-        if self._frame_times:
-            self.avg_frame_time_ms = sum(self._frame_times) / len(self._frame_times) * 1000.0
+    def step(self, name: str | None = None) -> None:
+        """Advance to the next (or named) startup stage."""
+        if name is not None:
+            for i, (key, _) in enumerate(self.STAGES):
+                if key == name:
+                    self.current = i
+                    break
+        else:
+            self.current = min(self.current + 1, self.total - 1)
 
-    def record_decision(self) -> None:
-        """Record that a strategic decision was made."""
-        self.decision_count += 1
-        self._decisions_last_minute += 1
+        key, description = self.STAGES[self.current]
+        pct = int(100 * (self.current + 1) / self.total)
+        elapsed = time.time() - self._start_time
+        self.logger.info("[%2d%%] %s (%s)", pct, description, key)
 
-    @property
-    def uptime_seconds(self) -> float:
-        return time.time() - self.start_time
-
-    @property
-    def decisions_per_minute(self) -> float:
-        now = time.time()
-        elapsed = now - self._last_decision_reset
-        if elapsed >= 60.0:
-            dpm = self._decisions_last_minute / (elapsed / 60.0)
-            self._decisions_last_minute = 0
-            self._last_decision_reset = now
-            return dpm
-        return self._decisions_last_minute / max(elapsed / 60.0, 0.001)
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "fps": round(self.current_fps, 1),
-            "avg_frame_time_ms": round(self.avg_frame_time_ms, 2),
-            "total_decisions": self.decision_count,
-            "decisions_per_minute": round(self.decisions_per_minute, 1),
-            "uptime_seconds": round(self.uptime_seconds, 1),
-        }
+    def done(self) -> None:
+        """Mark startup as complete and log total time."""
+        elapsed = time.time() - self._start_time
+        self.logger.info("Startup complete in %.2fs", elapsed)
 
 
 # ---------------------------------------------------------------------------
@@ -211,13 +238,19 @@ class DUOrchestrator:
 
     Runs the main real-time loop that captures the screen, detects game state,
     makes strategic decisions, and executes actions. Handles graceful startup
-    and shutdown, statistics tracking, and demo mode when dependencies are missing.
+    and shutdown, statistics tracking, plugin management, telemetry export,
+    and demo mode when dependencies are missing.
 
     Args:
         config_path: Path to the YAML configuration file.
+        dashboard: If True, auto-launch the Streamlit dashboard.
     """
 
-    def __init__(self, config_path: str = "config.yaml") -> None:
+    def __init__(
+        self,
+        config_path: str = "config.yaml",
+        dashboard: bool = False,
+    ) -> None:
         self.config = Config(config_path)
         self.logger = setup_logging(
             log_dir=self.config.get("logging.log_dir", "logs"),
@@ -228,15 +261,40 @@ class DUOrchestrator:
 
         self._running: bool = False
         self._shutdown_event = threading.Event()
-        self._stats = _LoopStats()
 
         # Target frame timing
         self._fps: int = self.config.fps
         self._frame_time_target: float = 1.0 / max(self._fps, 1)
 
-        # --- Initialize modules (with graceful fallback) ---
+        # Dashboard flag
+        self._dashboard = dashboard
+        self._dashboard_proc: Any = None
 
-        # Input controller
+        # Startup progress reporter
+        self._progress = _StartupProgress(self.logger)
+        self._progress.step("config")
+        self._progress.step("logging")
+
+        # --- Telemetry (always available) ---
+        self.telemetry = Telemetry(
+            ring_capacity=1000,
+            status_json_path=self.config.get("telemetry.status_json_path", "status.json"),
+            csv_log_path=self.config.get("telemetry.csv_log_path", "metrics.csv"),
+            auto_export_interval_s=self.config.get(
+                "telemetry.auto_export_interval_s", 1.0
+            ),
+        )
+        self._progress.step("telemetry")
+
+        # --- Plugin Manager (always available) ---
+        self.plugin_manager = PluginManager(
+            plugin_dir=self.config.get("plugins.directory", "plugins")
+        )
+        self._load_plugins()
+        self._progress.step("plugins")
+
+        # --- Input controller ---
+        self._progress.step("input")
         if _input_module is not None:
             try:
                 likeness = self.config.human_likeness
@@ -260,7 +318,13 @@ class DUOrchestrator:
             )
             self.input_controller = _PlaceholderInputController()
 
-        # Server intel
+        # Give anti-afk plugin a reference to the input controller
+        anti_afk = self.plugin_manager.get_plugin("anti_afk")
+        if anti_afk is not None:
+            anti_afk.input_controller = self.input_controller
+
+        # --- Server intel ---
+        self._progress.step("server_intel")
         if _server_intel_module is not None:
             try:
                 self.server_querier: Any = TopicQuerier()
@@ -274,15 +338,51 @@ class DUOrchestrator:
             self.logger.warning("socket module unavailable. Server intel disabled.")
             self.server_querier = _PlaceholderTopicQuerier()
 
-        # Vision placeholders (brain module may not exist yet)
+        # --- Vision modules ---
+        self._progress.step("vision")
         self.screen_capture: Any = None
         self.template_matcher: Any = None
         self.ocr_reader: Any = None
+        self.auto_calibrator: Any = None
+        self._try_init_vision()
 
-        # Brain placeholders
+        # --- Brain modules ---
+        self._progress.step("brain")
         self.game_state: Any = None
         self.state_machine: Any = None
         self.llm_strategist: Any = None
+        self._try_init_brain()
+
+        # --- Decision Router ---
+        self._progress.step("router")
+        if _decision_router_module is not None and self.state_machine is not None:
+            try:
+                self.decision_router = DecisionRouter(
+                    llm_agent=self.llm_strategist,
+                    state_machine=self.state_machine,
+                )
+                self.logger.info("DecisionRouter initialized")
+            except Exception as exc:
+                self.logger.warning(
+                    "Failed to initialize DecisionRouter: %s. Using placeholder.", exc
+                )
+                self.decision_router = _PlaceholderDecisionRouter()
+        else:
+            self.decision_router = _PlaceholderDecisionRouter()
+            self.logger.info("DecisionRouter placeholder (brain module unavailable)")
+
+        # --- Auto-calibration ---
+        self._progress.step("calibration")
+        if _auto_calibrate_module is not None:
+            try:
+                self.auto_calibrator = AutoCalibrator(stability_frames=5)
+                self.logger.info("AutoCalibrator initialized")
+            except Exception as exc:
+                self.logger.warning("AutoCalibrator init failed: %s", exc)
+                self.auto_calibrator = None
+        else:
+            self.logger.info("AutoCalibrator not available")
+            self.auto_calibrator = None
 
         # Thread pool for async LLM calls
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="du_bot_")
@@ -300,11 +400,132 @@ class DUOrchestrator:
         # Latest LLM decision cache
         self._latest_strategy: Optional[Dict[str, Any]] = None
 
+        # Previous state for transition tracking
+        self._previous_state: str = "IDLE"
+
+        self._progress.step("ready")
+        self._progress.done()
+
         self.logger.info(
-            "DUOrchestrator initialized — fps=%d, human_likeness=%s",
+            "DUOrchestrator initialized - fps=%d, human_likeness=%s, "
+            "plugins=%s, telemetry=%s",
             self._fps,
             self.config.human_likeness,
+            self.plugin_manager.loaded_plugins,
+            "active",
         )
+
+    # ------------------------------------------------------------------
+    # Optional module initialisation (with graceful fallback)
+    # ------------------------------------------------------------------
+
+    def _try_init_vision(self) -> None:
+        """Attempt to initialise vision modules with graceful fallback."""
+        # Screen capture
+        try:
+            from vision.capture import ScreenCapture
+            self.screen_capture = ScreenCapture(target_fps=self._fps)
+            self.logger.info("ScreenCapture initialized")
+        except Exception as exc:
+            self.logger.warning("ScreenCapture unavailable: %s", exc)
+            self.screen_capture = None
+
+        # Template matcher
+        try:
+            from vision.matcher import TemplateMatcher
+            self.template_matcher = TemplateMatcher(
+                templates_dir=self.config.get("vision.templates_dir", "assets/templates")
+            )
+            self.template_matcher.load_default_templates()
+            self.logger.info("TemplateMatcher initialized")
+        except Exception as exc:
+            self.logger.warning("TemplateMatcher unavailable: %s", exc)
+            self.template_matcher = None
+
+        # OCR reader
+        try:
+            from vision.ocr_reader import OCRReader
+            self.ocr_reader = OCRReader(
+                use_gpu=self.config.get("vision.use_gpu_for_ocr", True)
+            )
+            self.logger.info("OCRReader initialized")
+        except Exception as exc:
+            self.logger.warning("OCRReader unavailable: %s", exc)
+            self.ocr_reader = None
+
+    def _try_init_brain(self) -> None:
+        """Attempt to initialise brain modules with graceful fallback."""
+        # Game state
+        try:
+            from brain.game_state import GameState
+            self.game_state = GameState()
+            self.logger.info("GameState initialized")
+        except Exception as exc:
+            self.logger.warning("GameState unavailable: %s", exc)
+            self.game_state = None
+
+        # State machine
+        try:
+            from brain.state_machine import GameStateMachine
+            self.state_machine = GameStateMachine()
+            self.logger.info("GameStateMachine initialized")
+        except Exception as exc:
+            self.logger.warning("GameStateMachine unavailable: %s", exc)
+            self.state_machine = None
+
+        # LLM strategist
+        try:
+            from brain.llm_agent import LLMStrategist
+            self.llm_strategist = LLMStrategist(
+                api_key=self.config.get("api_keys.anthropic")
+                or self.config.get("api_keys.openai"),
+                model=self.config.llm_model,
+            )
+            self.logger.info("LLMStrategist initialized (model=%s)", self.config.llm_model)
+        except Exception as exc:
+            self.logger.warning("LLMStrategist unavailable: %s", exc)
+            self.llm_strategist = None
+
+    def _load_plugins(self) -> None:
+        """Discover and load all plugins from the plugin directory."""
+        try:
+            discovered = self.plugin_manager.discover_plugins()
+            if discovered:
+                loaded = self.plugin_manager.load_all()
+                self.logger.info(
+                    "Plugins: %d discovered, %d loaded (%s)",
+                    len(discovered),
+                    loaded,
+                    ", ".join(self.plugin_manager.loaded_plugins),
+                )
+            else:
+                self.logger.info("No plugins discovered in %s", self.plugin_manager._plugin_dir)
+        except Exception as exc:
+            self.logger.warning("Plugin loading failed: %s", exc)
+
+    # ------------------------------------------------------------------
+    # Dashboard
+    # ------------------------------------------------------------------
+
+    def _launch_dashboard(self) -> None:
+        """Launch the Streamlit dashboard in a background process."""
+        dashboard_script = self.config.get("dashboard.script_path", "dashboard/app.py")
+        if not __import__("os").path.exists(dashboard_script):
+            self.logger.warning("Dashboard script not found: %s", dashboard_script)
+            return
+
+        try:
+            self._dashboard_proc = subprocess.Popen(
+                [sys.executable, "-m", "streamlit", "run", dashboard_script],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            self.logger.info(
+                "Dashboard launched (PID=%d)",
+                self._dashboard_proc.pid,
+            )
+        except Exception as exc:
+            self.logger.warning("Failed to launch dashboard: %s", exc)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -321,6 +542,13 @@ class DUOrchestrator:
         self._running = True
         self._shutdown_event.clear()
         self.logger.info("Starting DU AI Automation System main loop...")
+
+        # Launch dashboard if requested
+        if self._dashboard:
+            self._launch_dashboard()
+
+        # Notify plugins
+        self.plugin_manager.hook("on_startup", self)
 
         # Try to focus the game window
         try:
@@ -354,6 +582,9 @@ class DUOrchestrator:
         self._running = False
         self._shutdown_event.set()
 
+        # Notify plugins
+        self.plugin_manager.hook("on_shutdown")
+
         # Release held keys
         try:
             self.input_controller.reset()
@@ -369,10 +600,25 @@ class DUOrchestrator:
         # Shutdown thread pool
         self._executor.shutdown(wait=False)
 
+        # Final telemetry export
+        try:
+            self.telemetry.write_status_json()
+            self.telemetry.write_csv_log()
+        except Exception as exc:
+            self.logger.debug("Final telemetry export error: %s", exc)
+
+        # Kill dashboard if running
+        if self._dashboard_proc is not None:
+            try:
+                self._dashboard_proc.terminate()
+                self.logger.info("Dashboard process terminated")
+            except Exception as exc:
+                self.logger.debug("Dashboard kill error: %s", exc)
+
         self.logger.info(
-            "Shutdown complete — uptime=%.1fs, total_decisions=%d",
-            self._stats.uptime_seconds,
-            self._stats.decision_count,
+            "Shutdown complete - uptime=%.1fs, total_frames=%d",
+            self.telemetry.uptime_seconds,
+            self.telemetry.total_frames,
         )
 
     # ------------------------------------------------------------------
@@ -382,36 +628,67 @@ class DUOrchestrator:
         """Core real-time loop running at the target FPS."""
         while self._running and not self._shutdown_event.is_set():
             loop_start = time.perf_counter()
+            frame_time_ms = 0.0
+            decision_source = ""
+            decision_latency_ms = 0.0
+            current_state = self._previous_state
 
             try:
                 # 1. Capture screen
                 frame = self._capture_screen()
+                self.telemetry.record_screen_capture()
 
-                # 2. Detect state (template matching + OCR)
+                # 2. Auto-calibrate (if enabled and vision available)
+                calibration = self._run_auto_calibration(frame)
+
+                # 3. Detect state (template matching + OCR)
                 detections = self._detect_state(frame)
 
-                # 3. Update game state
+                # 4. Update game state
                 self._update_game_state(frame, detections)
 
-                # 4. Update state machine
+                # 5. Update state machine
                 current_state = self._update_state_machine()
 
-                # 5. Get strategic decision (async, non-blocking)
-                strategy = self._get_strategy()
+                # 6. Route and get decision (FSM + LLM via DecisionRouter)
+                decision_start = time.perf_counter()
+                strategy, source = self._get_routed_decision(current_state)
+                decision_latency_ms = (time.perf_counter() - decision_start) * 1000.0
+                decision_source = source
 
-                # 6. Execute actions
+                # 7. Execute actions
                 self._execute_actions(current_state, strategy)
 
-                # 7. Periodic tasks (server intel)
+                # 8. Plugin on_tick hooks
+                if self.game_state is not None:
+                    self.plugin_manager.hook("on_tick", self.game_state)
+
+                # 9. Periodic tasks (server intel, telemetry)
                 self._run_periodic_tasks()
 
             except Exception as exc:
                 self.logger.error("Error in main loop iteration: %s", exc)
                 self.logger.debug(traceback.format_exc())
+                self.telemetry.record_error(category="general")
 
             # Frame timing control
             elapsed = time.perf_counter() - loop_start
-            self._stats.record_frame(elapsed)
+            frame_time_ms = elapsed * 1000.0
+            actual_fps = 1000.0 / max(frame_time_ms, 0.001)
+
+            # Record telemetry
+            self.telemetry.record_frame(
+                frame_time_ms=frame_time_ms,
+                fps=actual_fps,
+                state=current_state,
+                decision_source=decision_source,
+                decision_latency_ms=decision_latency_ms,
+            )
+            if decision_source:
+                self.telemetry.record_decision(
+                    source=decision_source,
+                    latency_ms=decision_latency_ms,
+                )
 
             sleep_time = self._frame_time_target - elapsed
             if sleep_time > 0.001:
@@ -431,10 +708,39 @@ class DUOrchestrator:
                 return self.screen_capture.get_latest_frame()
             except Exception as exc:
                 self.logger.debug("Screen capture error: %s", exc)
+                self.telemetry.record_error(category="vision")
         return None
 
     # ------------------------------------------------------------------
-    # Step 2: State detection
+    # Step 2: Auto-calibration
+    # ------------------------------------------------------------------
+    def _run_auto_calibration(
+        self, frame: Optional[Any]
+    ) -> Optional[Any]:
+        """Run auto-calibration if enabled and frame is available.
+
+        Returns:
+            UICalibration object or None.
+        """
+        if self.auto_calibrator is None or frame is None:
+            return None
+
+        try:
+            calibration = self.auto_calibrator.calibrate(frame)
+            if calibration.is_fully_calibrated:
+                self.logger.debug(
+                    "Auto-calibration: health=%s energy=%s conf=%.2f",
+                    calibration.health_bar_rect,
+                    calibration.energy_bar_rect,
+                    calibration.overall_confidence,
+                )
+            return calibration
+        except Exception as exc:
+            self.logger.debug("Auto-calibration error: %s", exc)
+            return None
+
+    # ------------------------------------------------------------------
+    # Step 3: State detection
     # ------------------------------------------------------------------
     def _detect_state(self, frame: Optional[Any]) -> Dict[str, Any]:
         """Run template matching and OCR on the captured frame.
@@ -471,8 +777,10 @@ class DUOrchestrator:
                     )
                     if result is not None:
                         detections["templates"][name] = result
+                self.telemetry.record_template_match()
             except Exception as exc:
                 self.logger.debug("Template matching error: %s", exc)
+                self.telemetry.record_error(category="vision")
 
         # OCR
         if self.ocr_reader is not None:
@@ -487,13 +795,15 @@ class DUOrchestrator:
 
                 chat = self.ocr_reader.read_chat(frame)
                 detections["chat"] = chat
+                self.telemetry.record_ocr_read()
             except Exception as exc:
                 self.logger.debug("OCR error: %s", exc)
+                self.telemetry.record_error(category="vision")
 
         return detections
 
     # ------------------------------------------------------------------
-    # Step 3: Update game state
+    # Step 4: Update game state
     # ------------------------------------------------------------------
     def _update_game_state(
         self,
@@ -507,6 +817,11 @@ class DUOrchestrator:
         if self.game_state is not None:
             try:
                 self.game_state.update(frame, detections)
+
+                # Notify plugins of frame capture
+                if frame is not None:
+                    self.plugin_manager.hook("on_frame_captured", frame)
+
             except Exception as exc:
                 self.logger.debug("Game state update error: %s", exc)
         else:
@@ -514,49 +829,114 @@ class DUOrchestrator:
             pass
 
     # ------------------------------------------------------------------
-    # Step 4: Update state machine
+    # Step 5: Update state machine
     # ------------------------------------------------------------------
     def _update_state_machine(self) -> str:
         """Update the rule-based state machine and return current state.
+
+        Detects state transitions and notifies plugins.
 
         Returns:
             Current state name (e.g., "IDLE", "TRAINING", "COMBAT").
         """
         if self.state_machine is not None and self.game_state is not None:
             try:
-                return self.state_machine.update(self.game_state)
+                previous = self.state_machine.current_state
+                current = self.state_machine.update(self.game_state)
+
+                # Detect and record transitions
+                if current != previous and current != self._previous_state:
+                    self.telemetry.record_state_transition(previous, current)
+
+                    # Notify plugins
+                    if previous == "IDLE" and current == "COMBAT":
+                        self.plugin_manager.hook("on_combat_start", self.game_state)
+                    elif previous == "COMBAT" and current != "COMBAT":
+                        self.plugin_manager.hook("on_combat_end", self.game_state)
+
+                    # Check for level-up (tier changed)
+                    if hasattr(self.game_state, "tier"):
+                        tier = getattr(self.game_state, "tier", 0)
+                        self.plugin_manager.hook("on_level_up", tier, self.game_state)
+
+                    self.plugin_manager.hook(
+                        "on_state_change", previous, current, self.game_state
+                    )
+
+                self._previous_state = current
+                return current
             except Exception as exc:
                 self.logger.debug("State machine error: %s", exc)
-        return "IDLE"
+
+        return self._previous_state
 
     # ------------------------------------------------------------------
-    # Step 5: Strategic decisions (async)
+    # Step 6: Routed strategic decisions (FSM + LLM)
     # ------------------------------------------------------------------
-    def _get_strategy(self) -> Optional[Dict[str, Any]]:
-        """Get the latest strategic decision.
+    def _get_routed_decision(
+        self, current_state: str
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """Get a decision via the DecisionRouter (FSM + LLM merge).
 
-        The LLM strategist runs on a background thread so it never blocks
-        the main loop. Returns the most recent cached decision.
+        Args:
+            current_state: Current FSM state name.
 
         Returns:
-            Strategy decision dict or None.
+            Tuple of (strategy_dict, source_string).
         """
         now = time.time()
-        if now - self._last_strategy_update < self._strategy_interval:
-            return self._latest_strategy
 
-        self._last_strategy_update = now
+        # Check if LLM strategy update is due
+        if now - self._last_strategy_update >= self._strategy_interval:
+            self._last_strategy_update = now
+            if self.llm_strategist is not None and self.game_state is not None:
+                try:
+                    future = self._executor.submit(
+                        self._async_strategy_call, self.game_state
+                    )
+                except Exception as exc:
+                    self.logger.debug("Strategy submission error: %s", exc)
 
-        if self.llm_strategist is not None and self.game_state is not None:
+        # Route decision
+        if self.decision_router is not None and self.game_state is not None:
             try:
-                future = self._executor.submit(
-                    self._async_strategy_call, self.game_state
+                decision = self.decision_router.route(
+                    self.game_state,
+                    context={
+                        "in_combat": self.game_state.combat_active,
+                        "llm_available": self.llm_strategist is not None,
+                    },
                 )
-                # Don't block; the result will be available next frame
-            except Exception as exc:
-                self.logger.debug("Strategy submission error: %s", exc)
 
-        return self._latest_strategy
+                # Notify plugins
+                self.plugin_manager.hook("on_decision", decision, self.game_state)
+                if hasattr(decision, "llm_action") and decision.llm_action is not None:
+                    self.plugin_manager.hook(
+                        "on_strategy_update", decision, self.game_state
+                    )
+
+                # Convert to dict for action execution
+                strategy = {
+                    "action": getattr(decision, "action", "idle"),
+                    "target": getattr(decision, "target", ""),
+                    "reasoning": getattr(decision, "reasoning", ""),
+                    "priority": getattr(decision, "priority", 5),
+                }
+
+                # Update cached strategy
+                self._latest_strategy = strategy
+
+                source = getattr(decision, "source", "fsm")
+                return strategy, source
+
+            except Exception as exc:
+                self.logger.debug("Decision routing error: %s", exc)
+
+        # Fallback: use cached strategy
+        if self._latest_strategy is not None:
+            return self._latest_strategy, "cached"
+
+        return None, ""
 
     def _async_strategy_call(self, game_state: Any) -> None:
         """Run an LLM strategy call in the background thread pool."""
@@ -571,12 +951,13 @@ class DUOrchestrator:
                 "reasoning": getattr(decision, "reasoning", ""),
                 "priority": getattr(decision, "priority", 5),
             }
-            self._stats.record_decision()
+            self.telemetry.record_llm_call(success=True)
         except Exception as exc:
             self.logger.debug("LLM strategy call error: %s", exc)
+            self.telemetry.record_llm_call(success=False)
 
     # ------------------------------------------------------------------
-    # Step 6: Execute actions
+    # Step 7: Execute actions
     # ------------------------------------------------------------------
     def _execute_actions(
         self,
@@ -638,7 +1019,7 @@ class DUOrchestrator:
             self.logger.debug("Action execution error: %s", exc)
 
     # ------------------------------------------------------------------
-    # Step 7: Periodic tasks
+    # Step 8: Periodic tasks
     # ------------------------------------------------------------------
     def _run_periodic_tasks(self) -> None:
         """Run tasks that don't need to execute every frame."""
@@ -674,7 +1055,7 @@ class DUOrchestrator:
             status = self.server_querier.query_server(ip, port)
             players = status.get("players", "?")
             self.logger.info(
-                "Server %s:%s — players=%s, status=%s",
+                "Server %s:%s - players=%s, status=%s",
                 ip,
                 port,
                 players,
@@ -692,9 +1073,19 @@ class DUOrchestrator:
         Returns:
             Dictionary with stats, current state, and module availability.
         """
+        telemetry_stats = self.telemetry.get_summary()
+        router_stats = (
+            self.decision_router.get_stats()
+            if hasattr(self.decision_router, "get_stats")
+            else {}
+        )
+        plugin_stats = self.plugin_manager.get_stats()
+
         return {
             "running": self._running,
-            "stats": self._stats.to_dict(),
+            "telemetry": telemetry_stats,
+            "decision_router": router_stats,
+            "plugins": plugin_stats,
             "config": {
                 "fps": self._fps,
                 "human_likeness": self.config.human_likeness,
@@ -703,9 +1094,12 @@ class DUOrchestrator:
             "modules": {
                 "input": _input_module is not None,
                 "server_intel": _server_intel_module is not None,
+                "decision_router": _decision_router_module is not None,
+                "auto_calibrate": _auto_calibrate_module is not None,
                 "vision_capture": self.screen_capture is not None,
                 "vision_matcher": self.template_matcher is not None,
                 "vision_ocr": self.ocr_reader is not None,
+                "vision_auto_calibrate": self.auto_calibrator is not None,
                 "brain_state": self.state_machine is not None,
                 "brain_llm": self.llm_strategist is not None,
             },
