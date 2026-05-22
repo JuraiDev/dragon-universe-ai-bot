@@ -102,6 +102,7 @@ include = [
     "knowledge*",
     "input*",
     "server_intel*",
+    "server_exploit*",
     "core*",
     "dashboard*",
     "plugins*",
@@ -251,6 +252,7 @@ source = [
     "knowledge",
     "input",
     "server_intel",
+    "server_exploit",
     "core",
 ]
 omit = [
